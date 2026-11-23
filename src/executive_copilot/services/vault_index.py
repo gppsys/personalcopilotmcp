@@ -18,10 +18,12 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import re
 import sqlite3
 import time
-from datetime import UTC, datetime
+import unicodedata
+from datetime import UTC, date, datetime
 from fnmatch import fnmatch
 from pathlib import Path
 from typing import Any
@@ -42,6 +44,14 @@ HEADING = re.compile(r"^(#{1,4})\s+(.*\S)\s*$")
 DATE = re.compile(r"\d{4}-\d{2}-\d{2}")
 WIKILINK = re.compile(r"\[\[([^\]|#]+)")
 SKIP_DIRS = {".obsidian", ".trash", ".git", "node_modules"}
+
+# Note and folder creation limits.
+WRITE_PROTECTED = ("GitHub", "paycode-docs-implementaciion")  # any path segment, case-insensitive
+FORBIDDEN_NAME_CHARS = set('\\:*?"<>|#^[]')  # break Obsidian links or file systems
+MAX_PATH_CHARS = 240
+MAX_NAME_CHARS = 120
+MAX_NOTE_BYTES = 1_000_000
+PREVIEW_CHARS = 1500
 
 # Credentials must never reach an assistant through search snippets.
 SECRET_PATTERNS = [
@@ -562,6 +572,163 @@ class VaultIndex:
         self.refresh(force=True)
         return result
 
+    # --- creation -----------------------------------------------------------
+
+    def _safe_target(self, path: str, note: bool) -> tuple[str, Path]:
+        """Validate a vault-relative path and return (normalized rel, absolute path).
+
+        Rejects anything that could land outside the vault (absolute paths,
+        "..", symlinks that leave it), hidden folders, read-only areas and
+        names Obsidian cannot link to.
+        """
+        raw = unicodedata.normalize("NFC", (path or "").strip())
+        if not raw:
+            raise VaultEditError("La ruta está vacía")
+        if len(raw) > MAX_PATH_CHARS:
+            raise VaultEditError(f"La ruta es demasiado larga (máximo {MAX_PATH_CHARS} caracteres)")
+        if any(unicodedata.category(c) in ("Cc", "Cf") for c in raw):
+            raise VaultEditError("La ruta contiene caracteres de control")
+        if "\\" in raw or raw.startswith(("/", "~")) or re.match(r"^[A-Za-z]:", raw):
+            raise VaultEditError("La ruta debe ser relativa a la raíz del vault (sin '/', '~' ni unidad)")
+        parts = raw.rstrip("/").split("/") if not note else raw.split("/")
+        for part in parts:
+            if part in ("", ".", ".."):
+                raise VaultEditError("La ruta no puede contener segmentos vacíos, '.' ni '..'")
+            if part.startswith("."):
+                raise VaultEditError(f"No se permite escribir en carpetas o archivos ocultos ('{part}')")
+            if len(part) > MAX_NAME_CHARS:
+                raise VaultEditError(f"El nombre '{part[:40]}…' supera {MAX_NAME_CHARS} caracteres")
+            if part != part.strip() or part.endswith("."):
+                raise VaultEditError(f"El nombre '{part}' no puede empezar o terminar con espacio ni terminar en punto")
+            bad = sorted(set(part) & FORBIDDEN_NAME_CHARS)
+            if bad:
+                raise VaultEditError(f"El nombre '{part}' contiene caracteres no permitidos: {' '.join(bad)}")
+        if note:
+            if not parts[-1].endswith(".md") or parts[-1] == ".md":
+                raise VaultEditError("Solo se pueden crear notas .md (la ruta debe terminar en .md)")
+        rel = "/".join(parts)
+        self._check_writable(rel)
+
+        vault = self.vault.resolve()
+        target = self.vault / rel
+        if target.is_symlink():
+            raise VaultEditError(f"'{rel}' es un enlace simbólico; no se escribe a través de enlaces")
+        real = target.resolve()
+        if not real.is_relative_to(vault):
+            raise VaultEditError(f"'{rel}' apunta fuera del vault")
+        # A symlinked folder inside the vault may still lead into a protected or hidden area.
+        real_rel = real.relative_to(vault).as_posix()
+        if real_rel != rel:
+            if any(p.startswith(".") for p in real_rel.split("/")):
+                raise VaultEditError(f"'{rel}' apunta a una carpeta oculta")
+            self._check_writable(real_rel)
+        return rel, target
+
+    def _check_writable(self, rel: str) -> None:
+        parts = [p.casefold() for p in rel.split("/")]
+        roots = {r.casefold() for r in self.extra_roots} | {GITHUB_PREFIX.casefold()}
+        if parts[0] in roots:
+            raise VaultEditError(f"'{rel.split('/', 1)[0]}' es de solo lectura (espejo de repositorios)")
+        for name in WRITE_PROTECTED:
+            if name.casefold() in parts:
+                raise VaultEditError(f"No se permite escribir en '{name}' (carpeta protegida)")
+
+    def _missing_folders(self, folder: Path) -> list[str]:
+        missing: list[str] = []
+        while folder != self.vault and not folder.exists():
+            missing.append(folder.relative_to(self.vault).as_posix())
+            folder = folder.parent
+        return list(reversed(missing))
+
+    def _is_indexed(self, rel: str) -> bool:
+        with self._connect() as conn:
+            return conn.execute("SELECT 1 FROM files WHERE path = ?", (rel,)).fetchone() is not None
+
+    @coordinated_write
+    def create_folder(self, path: str, dry_run: bool = False) -> dict[str, Any]:
+        """Create a folder (and its parents). An existing folder is not an error."""
+        rel, target = self._safe_target(path, note=False)
+        if target.exists() and not target.is_dir():
+            raise VaultEditError(f"'{rel}' ya existe y no es una carpeta")
+        missing = self._missing_folders(target)
+        result: dict[str, Any] = {"folder": rel, "created": bool(missing), "dry_run": dry_run}
+        if not missing:
+            result["detail"] = "La carpeta ya existía; no hubo cambios"
+            return result
+        result["folders"] = missing
+        if not dry_run:
+            target.mkdir(parents=True, exist_ok=True)
+            logger.info("Vault folder created", folder=rel, created=len(missing))
+        return result
+
+    @coordinated_write
+    def create_note(
+        self,
+        path: str,
+        content: str,
+        frontmatter: dict[str, Any] | None = None,
+        dry_run: bool = False,
+        overwrite: bool = False,
+        backup_dir: Path | None = None,
+    ) -> dict[str, Any]:
+        """Create a new note; replaces an existing one only with ``overwrite`` (after a backup).
+
+        ``content`` is written verbatim: it is data, never interpreted.
+        """
+        rel, target = self._safe_target(path, note=True)
+        text = render_note(content, frontmatter)
+        size = len(text.encode("utf-8"))
+        if size > MAX_NOTE_BYTES:
+            raise VaultEditError(f"La nota pesa {size} bytes; el máximo es {MAX_NOTE_BYTES}")
+        exists = target.exists()
+        if exists and not target.is_file():
+            raise VaultEditError(f"'{rel}' ya existe y no es una nota")
+        if exists and not overwrite:
+            raise VaultEditError(
+                f"La nota '{rel}' ya existe; no se escribió nada. Usa edit_vault_note para cambiarla "
+                "u overwrite=true para reemplazarla (se guarda una copia previa)"
+            )
+        missing = self._missing_folders(target.parent)
+        result: dict[str, Any] = {
+            "note": rel,
+            "dry_run": dry_run,
+            "overwritten": exists,
+            "folders_created": missing,
+            "bytes": size,
+        }
+        if dry_run:
+            result["preview"] = text[:PREVIEW_CHARS] + ("\n…" if len(text) > PREVIEW_CHARS else "")
+            return result
+        if missing:
+            target.parent.mkdir(parents=True, exist_ok=True)
+        if exists:
+            if backup_dir is not None:
+                stamp = datetime.now(UTC).strftime("%Y%m%d-%H%M%S")
+                copy = backup_dir / stamp / rel
+                copy.parent.mkdir(parents=True, exist_ok=True)
+                copy.write_bytes(target.read_bytes())
+                result["backup"] = str(copy)
+            tmp = target.with_name(f".{target.name}.tmp")
+            tmp.write_text(text, encoding="utf-8")
+            tmp.replace(target)
+        else:
+            # O_EXCL + O_NOFOLLOW: never clobber a file or follow a link that appeared meanwhile.
+            try:
+                fd = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o644)
+            except FileExistsError:
+                raise VaultEditError(f"La nota '{rel}' ya existe; no se escribió nada") from None
+            with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                fh.write(text)
+        logger.info("Vault note created", note=rel, bytes=size, overwritten=exists)
+        self.refresh(force=True)
+        result["indexed"] = self._is_indexed(rel)
+        if not result["indexed"]:
+            result["hint"] = (
+                "La nota se creó, pero su carpeta no está en obsidian.index_folders (o está excluida): "
+                "search_vault y vault_overview no la verán"
+            )
+        return result
+
     def read_chunk(self, chunk_id: int) -> dict[str, Any]:
         with self._connect() as conn:
             row = conn.execute("SELECT path, title, heading, body FROM chunks WHERE rowid = ?", (chunk_id,)).fetchone()
@@ -713,6 +880,45 @@ def build_embedder(config: Any) -> Embedder | None:
 
 class VaultEditError(ValueError):
     """An edit could not be applied unambiguously."""
+
+
+_ISO_DATE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+
+
+def _yaml_value(value: Any) -> Any:
+    """ISO date strings become dates so Obsidian reads them as date properties."""
+    if isinstance(value, str) and _ISO_DATE.match(value):
+        try:
+            return date.fromisoformat(value)
+        except ValueError:
+            return value
+    if isinstance(value, dict):
+        return {str(k): _yaml_value(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_yaml_value(v) for v in value]
+    return value
+
+
+def render_note(content: str, frontmatter: dict[str, Any] | None = None) -> str:
+    """Note text: optional YAML frontmatter, then the content verbatim."""
+    import yaml
+
+    if not isinstance(content, str):
+        raise VaultEditError("'content' debe ser texto")
+    body = content.replace("\r\n", "\n")
+    if not frontmatter:
+        return body.rstrip("\n") + "\n"
+    if not isinstance(frontmatter, dict):
+        raise VaultEditError("'frontmatter' debe ser un objeto clave: valor")
+    if body.startswith("---\n"):
+        raise VaultEditError("El contenido ya empieza con frontmatter; pásalo solo en uno de los dos")
+    try:
+        header = yaml.safe_dump(
+            _yaml_value(frontmatter), allow_unicode=True, sort_keys=False, default_flow_style=False
+        )
+    except yaml.YAMLError as e:
+        raise VaultEditError(f"El frontmatter no se puede serializar como YAML: {e}") from None
+    return f"---\n{header}---\n\n{body.lstrip(chr(10)).rstrip(chr(10))}\n"
 
 
 def _section_bounds(lines: list[str], section: str | None) -> tuple[int, int]:
