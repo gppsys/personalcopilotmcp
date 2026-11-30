@@ -66,6 +66,8 @@ def api(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
                 headers={"Link": '<x>; rel="previous"; results="false"; cursor="0", <y>; rel="next"; results="true"; cursor="2"'},
             )
         if path == "/api/0/organizations/paycode/issues/":
+            if state.get("issues_403"):
+                return httpx.Response(403, json={"detail": "You do not have permission to perform this action."})
             hits = "1" if params.get("query", "").startswith("firstSeen") else "17"
             return httpx.Response(200, json=[ISSUE], headers={"X-Hits": hits})
         if path == "/api/0/organizations/paycode/shortids/API-7/":
@@ -162,3 +164,11 @@ def test_issues_near_an_incident() -> None:
     ]
     near = issues_near(issues, START + timedelta(hours=3), START + timedelta(hours=5), timedelta(hours=6))
     assert [i["short_id"] for i in near] == ["B"]
+
+
+
+@pytest.mark.asyncio
+async def test_token_without_event_read_still_counts_errors(api: dict[str, Any]) -> None:
+    api["issues_403"] = True
+    reading = await service(organization="paycode").service_reading(["api"], START, START + timedelta(hours=4))
+    assert reading["events"] == 12 and reading["issues"] == [] and "Issue & Event" in reading["warning"]

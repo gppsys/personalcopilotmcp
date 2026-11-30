@@ -138,13 +138,25 @@ class SentryService:
         ids = await self.project_ids(slugs)
         env = self.settings.environment
         counts = await provider.error_counts(ids, start, end)
-        top, unresolved = await provider.list_issues(
-            ids, "is:unresolved", start=start, end=end, sort="freq", limit=self.settings.top_issues, environment=env
-        )
-        since = start.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%S")
-        new, new_total = await provider.list_issues(
-            ids, f"firstSeen:>={since}", start=start, end=end, sort="new", limit=50, environment=env
-        )
+        warning = None
+        top: list[SentryIssue] = []
+        new: list[SentryIssue] = []
+        unresolved: int | None = None
+        new_total: int | None = None
+        try:
+            top, unresolved = await provider.list_issues(
+                ids, "is:unresolved", start=start, end=end, sort="freq", limit=self.settings.top_issues,
+                environment=env,
+            )
+            since = start.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%S")
+            new, new_total = await provider.list_issues(
+                ids, f"firstSeen:>={since}", start=start, end=end, sort="new", limit=50, environment=env
+            )
+        except SentryError as e:
+            if e.status != 403:
+                raise
+            # A token without event:read still counts errors: keep the volume, say what is missing.
+            warning = "El token de Sentry no puede leer issues: créalo con el permiso «Issue & Event: Read»"
         count = int((end - start).total_seconds() // 3600)
         hourly = [0] * count
         for ts, value in counts:
@@ -163,6 +175,7 @@ class SentryService:
             "new_issues": new_total if new_total is not None else len(new),
             "issues": [issue_row(i) for i in top],
             "new": [issue_row(i) for i in new[:20]],
+            **({"warning": warning} if warning else {}),
         }
 
 

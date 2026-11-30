@@ -775,7 +775,10 @@ class OpsService:
         if self.sentry is None or not slugs:
             return None
         try:
-            return await self.sentry.service_reading(slugs, start, end)
+            reading = await self.sentry.service_reading(slugs, start, end)
+            if reading.get("warning"):
+                errors.append({"source": f"Sentry ({', '.join(slugs)})", "error": reading["warning"]})
+            return reading
         except Exception as e:
             logger.warning("Sentry read failed", service=service.name, error=str(e))
             hint = getattr(e, "hint", None)
