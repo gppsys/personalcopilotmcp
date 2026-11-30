@@ -13,7 +13,9 @@ What "uptime" means here, per service (one Application Load Balancer):
 Hours are flagged from thresholds in ``ops:`` (error rate, p95 latency, no healthy host,
 database CPU) and consecutive flagged hours are merged into incidents, because alarms
 may not cover the service at all. Merged pull requests and production deploys are
-attached to the incident they precede.
+attached to the incident they precede. When a service names its Sentry projects, the
+application's error events per hour and its top unresolved issues are read too, and
+issues first seen around an incident are attached to it.
 """
 
 from __future__ import annotations
@@ -34,6 +36,7 @@ from executive_copilot.providers.cloud.aws import (
     MetricQuery,
 )
 from executive_copilot.providers.code.github import GitHubProvider
+from executive_copilot.services.sentry import SentryService, issues_near
 
 logger = get_logger(__name__)
 
@@ -260,6 +263,31 @@ def summarize(
     }
 
 
+def attach_sentry(hours: list[dict[str, Any]], incidents: list[dict[str, Any]], sentry: dict[str, Any]) -> None:
+    """Spread Sentry's hourly error events over the hours and total them per incident.
+
+    Each incident also gets the issues first seen in the 6 h before it or during it.
+    """
+    hourly = sentry.pop("hourly", [])
+    by_hour = {}
+    for h, events in zip(hours, hourly, strict=False):
+        h["sentry_events"] = events
+        by_hour[h["t"]] = events
+    candidates = sentry.get("new", []) + sentry.get("issues", [])
+    for incident in incidents:
+        begin, end = datetime.fromisoformat(incident["start"]), datetime.fromisoformat(incident["end"])
+        incident["sentry_events"] = sum(
+            v for t, v in by_hour.items() if begin <= datetime.fromisoformat(t) < end
+        )
+        seen: set[str] = set()
+        near = []
+        for issue in issues_near(candidates, begin, end, CHANGE_LOOKBACK):
+            if issue["short_id"] not in seen:
+                seen.add(issue["short_id"])
+                near.append(issue)
+        incident["sentry_issues"] = near[:5]
+
+
 def related_alarms(alarms: list[Alarm], resource_ids: set[str]) -> list[Alarm]:
     """Alarms whose dimensions point at one of the service's resources."""
     return [a for a in alarms if resource_ids.intersection(a.dimensions.values())]
@@ -368,6 +396,8 @@ class OpsService:
         self.store = store or OpsStore()
         self.tz = tz or ZoneInfo(os.environ.get("TZ") or "America/Mexico_City")
         self.aws = AwsMonitoringProvider(self.settings.profile, self.settings.region)
+        sentry = getattr(config, "sentry", None)
+        self.sentry = SentryService(config, credential_manager) if sentry is not None and sentry.enabled else None
 
     # --- credentials ----------------------------------------------------------
 
@@ -456,6 +486,78 @@ class OpsService:
             "errors": errors,
         })
         return self._with_snapshot(credentials)
+
+    async def stored_view(
+        self,
+        service: str | None = None,
+        days: int | None = None,
+        from_date: str | None = None,
+        to_date: str | None = None,
+        refresh: bool = False,
+    ) -> tuple[dict[str, Any], dict[str, Any]]:
+        """A service of the stored reading restricted to a range, plus where the reading came from.
+
+        With ``refresh`` AWS is read first (slow, ~20 s); otherwise only the stored snapshot is used.
+        """
+        from executive_copilot.services.ops_digest import find_service, range_view, resolve_range
+
+        if not self.settings.enabled or not self.settings.services:
+            raise ValueError("Operación is not configured (ops.enabled and ops.services)")
+        meta: dict[str, Any] = {}
+        if refresh:
+            result = await self.refresh()
+            credentials = result.get("credentials") or {}
+            if not credentials.get("ok"):
+                meta["refresh_failed"] = f"{credentials.get('error')} · run: {credentials.get('hint')}"
+            elif result.get("error"):
+                meta["refresh_failed"] = result["error"]
+        snapshot = self.store.load()
+        if not snapshot:
+            raise ValueError("There is no AWS reading yet: open Operación in the workspace (or refresh=true)")
+        fetched = datetime.fromisoformat(snapshot["fetched_at"])
+        meta.update({
+            "read_from_aws_at": fetched.astimezone(self.tz).strftime("%Y-%m-%d %H:%M"),
+            "stale": datetime.now(UTC) - fetched > timedelta(minutes=self.settings.cache_minutes),
+            "services": [s["name"] for s in snapshot.get("services", [])],
+        })
+        if snapshot.get("errors"):
+            meta["read_warnings"] = [f"{e['source']}: {e['error']}" for e in snapshot["errors"]][:5]
+        chosen = find_service(snapshot, service)
+        if chosen.get("error"):
+            raise ValueError(f"{chosen['name']} could not be read: {chosen['error']}")
+        start, end = resolve_range(chosen["hours"], self.tz, days, from_date, to_date)
+        return range_view(chosen, self.settings, self.tz, start, end), meta
+
+    async def digest(
+        self,
+        service: str | None = None,
+        days: int | None = None,
+        from_date: str | None = None,
+        to_date: str | None = None,
+        refresh: bool = False,
+    ) -> dict[str, Any]:
+        """Compact summary of the stored reading for a model (chat and MCP)."""
+        from executive_copilot.services.ops_digest import digest
+
+        view, meta = await self.stored_view(service, days, from_date, to_date, refresh)
+        return {**meta, **digest(view, self.tz)}
+
+    def export(self, service: str | None, start: str | None, end: str | None) -> tuple[bytes, str]:
+        """PowerPoint of one service of the stored reading for [start, end) (ISO instants; default all)."""
+        from executive_copilot.services.ops_digest import find_service, range_view
+        from executive_copilot.services.ops_report import build_report, report_filename
+
+        snapshot = self.store.load()
+        if not snapshot:
+            raise ValueError("Todavía no hay una lectura de AWS para exportar")
+        chosen = find_service(snapshot, service)
+        if chosen.get("error"):
+            raise ValueError(f"{chosen['name']} no se pudo leer: {chosen['error']}")
+        begin = datetime.fromisoformat(start) if start else None
+        finish = datetime.fromisoformat(end) if end else None
+        view = range_view(chosen, self.settings, self.tz, begin, finish)
+        thresholds = self._base()["thresholds"]
+        return build_report(view, self.tz, snapshot["fetched_at"], thresholds), report_filename(view, self.tz)
 
     # --- reading ----------------------------------------------------------------
 
@@ -551,6 +653,9 @@ class OpsService:
         hours = build_hours(series, down, start, count, self.settings)
         changes, github = await self._changes(service, start, errors)
         incidents = detect_incidents(hours, changes)
+        sentry = await self._sentry(service, start, end, errors)
+        if sentry is not None:
+            attach_sentry(hours, incidents, sentry)
 
         resource_ids = {lb["dimension"], *instance_ids, *cache_nodes, *(tg["dimension"] for tg in lb["target_groups"])}
         if service.database:
@@ -625,6 +730,7 @@ class OpsService:
             "coverage": coverage(service, topology, mine, health_checks, now),
             "changes": changes,
             "github": github,
+            "sentry": sentry,
         }
 
     async def _totals(self, lb_dim: dict[str, str], start: datetime, end: datetime) -> dict[str, Any]:
@@ -660,6 +766,21 @@ class OpsService:
                 "p95_ms": round(before * 1000) if before is not None else None,
             }
         return {"p95_ms": round(p95 * 1000) if p95 is not None else None, "previous": previous}
+
+    async def _sentry(
+        self, service: Any, start: datetime, end: datetime, errors: list[dict[str, str]]
+    ) -> dict[str, Any] | None:
+        """Application errors of the service from Sentry; a failure is reported, not fatal."""
+        slugs = getattr(service, "sentry_projects", None) or []
+        if self.sentry is None or not slugs:
+            return None
+        try:
+            return await self.sentry.service_reading(slugs, start, end)
+        except Exception as e:
+            logger.warning("Sentry read failed", service=service.name, error=str(e))
+            hint = getattr(e, "hint", None)
+            errors.append({"source": f"Sentry ({', '.join(slugs)})", "error": hint or str(e)[:300]})
+            return None
 
     async def _changes(
         self, service: Any, start: datetime, errors: list[dict[str, str]]

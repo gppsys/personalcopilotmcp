@@ -68,3 +68,12 @@ ops:
       domain: api.example.com               # optional (looks for a Route 53 health check)
       repo: my-org/my-api                   # optional (merged PRs and deploys)
       deploy_workflow: deploy_prod.yml      # optional
+      sentry_projects: [my-api]             # optional (Sentry project slugs; needs sentry.enabled)
+
+# Application errors from Sentry (MCP tools, workspace chat and the Operación view).
+# Token in Cuentas (kind "sentry"): org token or user token with org:read, project:read, event:read.
+sentry:
+  enabled: false
+  base_url: https://sentry.io       # https://de.sentry.io for EU orgs, or your self-hosted URL
+  organization: ""                  # slug; empty = the only org the token sees
+  environment: null                 # e.g. production; null = all environments

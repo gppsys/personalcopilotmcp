@@ -981,7 +981,12 @@
                       <span x-show="ops.snapshot">últimos <span x-text="ops.snapshot?.days"></span> días</span>
                     </div>
                   </div>
-                  <div class="ml-auto" x-show="ops.enabled && ops.configured">
+                  <div class="ml-auto flex items-center gap-2" x-show="ops.enabled && ops.configured">
+                    <button x-show="opsSvc() && !opsSvc().error" @click="exportOps()" :disabled="opsExporting" title="Descarga una presentación con el servicio y el periodo elegidos"
+                      class="flex items-center gap-2 px-3 py-2 rounded-lg text-sm font-medium border border-slate-600/70 text-slate-200 hover:text-white hover:border-slate-400 disabled:opacity-60">
+                      <span class="w-4 h-4" :class="opsExporting ? 'animate-spin' : ''" x-html="opsExporting ? icons.refresh : icons.download"></span>
+                      <span x-text="opsExporting ? 'Generando…' : 'Exportar PPT'"></span>
+                    </button>
                     <button @click="refreshOps()" :disabled="opsBusy"
                       class="flex items-center gap-2 px-3 py-2 rounded-lg text-sm font-medium bg-indigo-500/90 hover:bg-indigo-400 text-white disabled:opacity-60 shadow-[0_0_20px_rgb(99_102_241/.35)]">
                       <span class="w-4 h-4" :class="opsBusy ? 'animate-spin' : ''" x-html="opsBusy ? icons.refresh : icons.server"></span>
@@ -1093,7 +1098,7 @@
                       </div>
                       <div class="mono text-[11px] text-slate-300 min-h-[2.25rem]" x-text="opsHourLine()"></div>
                       <div class="select-none" @mousemove="opsMove($event)" @mouseleave="opsHover = null" @touchstart.passive="opsMove($event)" @touchmove.passive="opsMove($event)">
-                        <template x-for="c in opsCharts" :key="c.id">
+                        <template x-for="c in opsCharts.filter(c => c.id !== 'sentry' || opsSvc().sentry)" :key="c.id">
                           <div class="mt-3">
                             <div class="flex flex-wrap items-center gap-x-3 text-[11px] text-slate-400 mb-1">
                               <span class="font-medium text-slate-200" x-text="c.title"></span>
@@ -1143,7 +1148,20 @@
                             <span x-show="i.peak_p95_ms">p95 pico <span class="text-slate-200" x-text="opsMs(i.peak_p95_ms)"></span></span>
                             <span x-show="i.down_minutes"><span class="text-slate-200" x-text="i.down_minutes + ' min'"></span> sin host sano</span>
                             <span x-show="i.peak_db_cpu >= 70">CPU de la base <span class="text-slate-200" x-text="Math.round(i.peak_db_cpu) + ' %'"></span></span>
+                            <span x-show="i.sentry_events">Sentry <span class="text-slate-200" x-text="opsInt(i.sentry_events)"></span> eventos</span>
                           </div>
+                          <template x-if="(i.sentry_issues || []).length">
+                            <div class="mt-2 space-y-0.5">
+                              <div class="text-[11px] text-slate-500">Issues de Sentry vistos por primera vez en las 6 h previas o durante el incidente:</div>
+                              <template x-for="x in i.sentry_issues" :key="x.short_id">
+                                <a :href="x.url" target="_blank" rel="noopener" class="flex items-baseline gap-2 text-xs text-slate-300 hover:text-white">
+                                  <span class="mono text-[10px] px-1 rounded bg-rose-500/20 text-rose-200 shrink-0" x-text="x.short_id"></span>
+                                  <span class="truncate" x-text="x.title"></span>
+                                  <span class="mono text-[10px] text-slate-500 shrink-0" x-text="opsInt(x.events) + ' ev.'"></span>
+                                </a>
+                              </template>
+                            </div>
+                          </template>
                           <template x-if="i.changes.length">
                             <div class="mt-2 space-y-0.5">
                               <div class="text-[11px] text-slate-500">Cambios en las 6 h previas o durante el incidente:</div>
@@ -1160,6 +1178,41 @@
                         </div>
                       </template>
                     </div>
+
+                    <!-- Sentry -->
+                    <template x-if="opsV().sentry">
+                      <div class="panel overflow-hidden">
+                        <div class="px-4 py-3 border-b border-slate-800/70 flex flex-wrap items-center gap-x-3 gap-y-1">
+                          <h3 class="text-sm font-semibold text-white">Errores de la aplicación · Sentry</h3>
+                          <span class="mono text-[11px] text-slate-500" x-text="opsV().sentry.projects.join(', ') + (opsV().sentry.environment ? ' · ' + opsV().sentry.environment : '')"></span>
+                          <a :href="opsV().sentry.url" target="_blank" rel="noopener" class="ml-auto mono text-[11px] px-2 py-1 rounded-md border border-slate-700/60 text-slate-300 hover:text-white">Abrir en Sentry</a>
+                        </div>
+                        <div class="grid grid-cols-3 divide-x divide-slate-800/70 border-b border-slate-800/70">
+                          <template x-for="k in [{ label: 'Eventos de error', value: opsV().sentry.events, hint: 'en ' + opsV().label }, { label: 'Issues sin resolver', value: opsV().sentry.unresolved, hint: 'con actividad en la lectura' }, { label: 'Issues nuevos', value: opsV().sentry.new_issues, hint: 'primera vez en el periodo' }]" :key="k.label">
+                            <div class="px-4 py-3">
+                              <div class="text-[11px] text-slate-400" x-text="k.label"></div>
+                              <div class="mono text-xl text-white" x-text="opsInt(k.value)"></div>
+                              <div class="text-[11px] text-slate-500" x-text="k.hint"></div>
+                            </div>
+                          </template>
+                        </div>
+                        <div x-show="!opsV().sentry.issues.length" class="p-6 text-sm text-slate-500 text-center">Ningún issue sin resolver con actividad en este periodo.</div>
+                        <template x-for="x in opsV().sentry.issues" :key="x.id">
+                          <a :href="x.url" target="_blank" rel="noopener" class="flex items-baseline gap-3 px-4 py-2 border-b border-slate-800/50 last:border-0 hover:bg-slate-800/30">
+                            <span class="mono text-[10px] px-1.5 py-0.5 rounded shrink-0" :class="x.level === 'fatal' || x.level === 'error' ? 'bg-rose-500/20 text-rose-200' : 'bg-amber-500/20 text-amber-200'" x-text="x.short_id"></span>
+                            <span class="min-w-0 flex-1">
+                              <span class="block text-sm text-slate-200 truncate" x-text="x.title"></span>
+                              <span class="block mono text-[11px] text-slate-500 truncate" x-text="x.culprit"></span>
+                            </span>
+                            <span class="mono text-[11px] text-slate-400 shrink-0 text-right">
+                              <span class="block" x-text="opsInt(x.events) + ' ev. · ' + opsInt(x.users) + ' usu.'"></span>
+                              <span class="block text-slate-500" x-text="'visto ' + ago(x.last_seen)"></span>
+                            </span>
+                          </a>
+                        </template>
+                        <div class="px-4 py-2 text-[11px] text-slate-500">Eventos y usuarios de cada issue cuentan toda la ventana de la lectura.</div>
+                      </div>
+                    </template>
 
                     <!-- Dependencies -->
                     <div>
@@ -1637,6 +1690,7 @@ const ICONS = {
   graph: svg('<circle cx="5" cy="6" r="2.5"/><circle cx="19" cy="5" r="2.5"/><circle cx="12" cy="13" r="3"/><circle cx="5" cy="19" r="2.5"/><circle cx="19" cy="19" r="2.5"/><path d="M7 7.5l3 3.5M17 6.5l-3.2 4.3M7 17.5l3-2.3M17 17.5l-3-2.3"/>'),
   key: svg('<circle cx="8" cy="15" r="4"/><path d="M10.8 12.2L20 3M16 7l3 3M14 9l2 2"/>'),
   expand: svg('<path d="M15 3h6v6M9 21H3v-6M21 3l-7 7M3 21l7-7"/>'),
+  download: svg('<path d="M12 3v12M7 10l5 5 5-5"/><path d="M5 21h14"/>'),
   copy: svg('<rect x="9" y="9" width="12" height="12" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/>'),
   pulse: svg('<path d="M3 12h4l3-8 4 16 3-8h4"/>'),
   shield: svg('<path d="M12 3l8 3v6c0 5-3.5 8.5-8 9-4.5-.5-8-4-8-9V6z"/><path d="M9 12l2 2 4-4"/>'),
@@ -1717,7 +1771,9 @@ function workspace() {
       { id: 'requests', title: 'Peticiones por hora', legend: [], fmt: n => new Intl.NumberFormat('es-MX').format(n) },
       { id: 'errors', title: 'Errores 5xx por hora', legend: [{ label: 'aplicación', color: '#6366f1' }, { label: 'balanceador', color: '#0891b2' }], fmt: n => new Intl.NumberFormat('es-MX').format(n) },
       { id: 'latency', title: 'Latencia', legend: [{ label: 'p95', color: '#6366f1' }, { label: 'p99', color: '#0891b2' }], fmt: n => n < 1000 ? Math.round(n) + ' ms' : (n / 1000).toFixed(1) + ' s' },
+      { id: 'sentry', title: 'Eventos de error en Sentry por hora', legend: [], fmt: n => new Intl.NumberFormat('es-MX').format(n) },
     ],
+    opsExporting: false,
     status: null, checks: {}, statusTick: 0, STATUS_EVERY: 30, statusTimer: null, nowTs: Date.now(), eventFilter: 'all',
     newAccount: { family: 'google', account_id: '', client_id: '', client_secret: '' },
     calendarsData: null, calSettings: null, calForm: { default: '', email: '__default', sources: [] },
@@ -1726,6 +1782,7 @@ function workspace() {
       'Resume mis pendientes vencidos',
       '¿Qué se decidió en las últimas reuniones de PCI?',
       'Revisa mis correos y dime qué debo agendar',
+      '¿Cómo estuvo producción esta semana?',
     ],
     todayLabel: new Intl.DateTimeFormat('es-MX', { weekday: 'long', day: 'numeric', month: 'long', timeZone: TZ }).format(new Date()),
 
@@ -2410,6 +2467,24 @@ function workspace() {
       finally { this.opsBusy = false; this.loading.ops = false; }
     },
     opsSvc() { return (this.ops?.snapshot?.services || [])[this.opsService] || null; },
+    async exportOps() {
+      // The deck covers exactly the service and range on screen.
+      const H = this.opsV().hours;
+      const end = new Date(new Date(H[H.length - 1].t).getTime() + 36e5).toISOString();
+      const q = new URLSearchParams({ service: this.opsSvc().name, start: H[0].t, end });
+      this.opsExporting = true;
+      try {
+        const res = await fetch('/api/ws/ops/export?' + q);
+        if (!res.ok) throw new Error((await res.json().catch(() => ({}))).detail || res.statusText);
+        const blob = await res.blob();
+        const name = (res.headers.get('Content-Disposition') || '').match(/filename="([^"]+)"/)?.[1] || 'operacion.pptx';
+        const a = document.createElement('a');
+        a.href = URL.createObjectURL(blob); a.download = name; a.click();
+        setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+        this.toast('Presentación descargada');
+      } catch (e) { this.toast('No se pudo exportar: ' + e.message, true); }
+      finally { this.opsExporting = false; }
+    },
     opsSetRange(range) { this.opsRange = range; this.opsHover = null; this.opsDay = null; this.opsDayHover = null; },
     opsPresets() {
       const r = this.opsRange, n = this.opsSvc().hours.length;
@@ -2475,7 +2550,14 @@ function workspace() {
           max: present.length ? Math.max(...present) : null, min: present.length ? Math.min(...present) : null };
       }) }));
       const lengthLabel = H.length % 24 === 0 ? `${H.length / 24} ${H.length === 24 ? 'día' : 'días'}` : H.length < 48 ? `${H.length} h` : `${(H.length / 24).toFixed(1)} días`;
-      const value = { hours: H, days, incidents, changes, dependencies, summary, full,
+      let sentry = null;
+      if (s.sentry) {
+        const seen = x => (!x.last_seen || new Date(x.last_seen).getTime() >= t0) && (!x.first_seen || new Date(x.first_seen).getTime() < t1);
+        const fresh = (s.sentry.new || []).filter(x => x.first_seen && new Date(x.first_seen).getTime() >= t0 && new Date(x.first_seen).getTime() < t1);
+        sentry = { ...s.sentry, events: sum(H, h => h.sentry_events || 0), issues: s.sentry.issues.filter(seen),
+          new_issues: full ? s.sentry.new_issues : fresh.length };
+      }
+      const value = { hours: H, days, incidents, changes, dependencies, summary, full, sentry,
         merged: changes.filter(c => c.kind === 'pr').length, deploys: changes.filter(c => c.kind === 'deploy').length,
         fromDay: dayOf[a], toDay: dayOf[b - 1], minDay: dayOf[0], maxDay: dayOf[n - 1], label: lengthLabel,
         span: `${this.opsWhen(H[0].t)} → ${this.opsWhen(H[H.length - 1].t)} · ${lengthLabel}` };
@@ -2557,7 +2639,7 @@ function workspace() {
     },
     opsMax(kind) {
       const H = this.opsV().hours;
-      const value = { requests: h => h.requests, errors: h => h.app_5xx + h.lb_5xx, latency: h => Math.max(h.p99_ms || 0, h.p95_ms || 0) }[kind];
+      const value = { requests: h => h.requests, errors: h => h.app_5xx + h.lb_5xx, latency: h => Math.max(h.p99_ms || 0, h.p95_ms || 0), sentry: h => h.sentry_events || 0 }[kind];
       return Math.max(1, ...H.map(value));
     },
     opsChart(kind) {
@@ -2577,6 +2659,10 @@ function workspace() {
           + (b ? `<rect x="${i + .1}" y="${(100 - a - b).toFixed(2)}" width=".8" height="${b.toFixed(2)}" fill="${C2}"/>` : '');
       }).join('');
       if (kind === 'latency') marks = line('p99_ms', C2) + line('p95_ms', C1);
+      if (kind === 'sentry') marks = H.map((h, i) => {
+        const v = (h.sentry_events || 0) / max * 96;
+        return v ? `<rect x="${i + .1}" y="${(100 - v).toFixed(2)}" width=".8" height="${v.toFixed(2)}" fill="#f43f5e"/>` : '';
+      }).join('');
       return `<svg viewBox="0 0 ${n} 100" preserveAspectRatio="none" class="w-full h-full block" role="img">${bands}${grid}${marks}</svg>`;
     },
     opsSpark(m) {
@@ -2801,7 +2887,7 @@ function workspace() {
     healthDot(h) { return { ok: 'bg-emerald-400', warn: 'bg-amber-400', down: 'bg-rose-500', pending: 'bg-sky-400', idle: 'bg-slate-500' }[h] || 'bg-slate-500'; },
     healthText(h) { return { ok: 'text-emerald-300', warn: 'text-amber-300', down: 'text-rose-300', pending: 'text-sky-300', idle: 'text-slate-400' }[h] || 'text-slate-400'; },
     healthLabel(h) { return { ok: 'Operativo', warn: 'Degradado', down: 'Caído', pending: 'Sin datos', idle: 'Inactivo' }[h] || h; },
-    providerInitials(kind) { return { google: 'G', microsoft: 'M', asana: 'As', slack: 'Sl', openai: 'AI', github: 'GH', bookstack: 'Wi' }[kind] || kind.slice(0, 2).toUpperCase(); },
+    providerInitials(kind) { return { google: 'G', microsoft: 'M', asana: 'As', slack: 'Sl', openai: 'AI', github: 'GH', bookstack: 'Wi', sentry: 'Se' }[kind] || kind.slice(0, 2).toUpperCase(); },
     providerBadge(kind) {
       return {
         google: 'bg-gradient-to-br from-sky-500 via-blue-600 to-emerald-500', microsoft: 'bg-gradient-to-br from-sky-500 to-indigo-600',

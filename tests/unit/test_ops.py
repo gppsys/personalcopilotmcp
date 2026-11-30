@@ -309,3 +309,92 @@ async def test_github_merged_pulls_and_deploys(monkeypatch: pytest.MonkeyPatch) 
     assert [p.number for p in merged] == [3]
     runs = await provider.list_workflow_runs("org/api", "deploy.yml", since)
     assert runs[0].conclusion == "success" and runs[0].branch == "master"
+
+
+# --- Sentry, range views, digest and the PowerPoint export ------------------------
+
+
+class FakeSentry:
+    async def service_reading(self, slugs: list[str], start: datetime, end: datetime) -> dict[str, Any]:
+        hourly = [0] * 48
+        hourly[5] = 30
+        issue = {"id": "1", "short_id": "API-1", "title": "Boom", "culprit": "x", "level": "error", "events": 30,
+                 "users": 2, "first_seen": (start + timedelta(hours=4)).isoformat(),
+                 "last_seen": (start + timedelta(hours=6)).isoformat(), "project": "api", "url": "https://s/1"}
+        return {"organization": "o", "projects": slugs, "url": "https://s", "events": 30, "hourly": hourly,
+                "unresolved": 1, "new_issues": 1, "issues": [issue], "new": [issue]}
+
+
+async def sentry_snapshot(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> OpsService:
+    FakeAws.broken, FakeAws.calls = None, []
+    monkeypatch.setattr(ops, "AwsMonitoringProvider", FakeAws)
+    settings = OpsConfig(enabled=True, days=2, services=[
+        OpsServiceConfig(name="API", load_balancer="alb", database="db", sentry_projects=["api"]),
+    ])
+    service = OpsService(SimpleNamespace(ops=settings), None, store=OpsStore(tmp_path / "activity.db"), tz=UTC)
+    service.sentry = FakeSentry()  # type: ignore[assignment]
+    await service.refresh()
+    return service
+
+
+@pytest.mark.asyncio
+async def test_sentry_errors_are_spread_over_hours_and_attached_to_incidents(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    service = await sentry_snapshot(tmp_path, monkeypatch)
+    api = service.store.load()["services"][0]  # type: ignore[index]
+    assert api["hours"][5]["sentry_events"] == 30 and "hourly" not in api["sentry"]
+    incident = api["incidents"][0]  # the 5xx hour (hour 5)
+    assert incident["sentry_events"] == 30
+    assert [i["short_id"] for i in incident["sentry_issues"]] == ["API-1"]
+
+
+@pytest.mark.asyncio
+async def test_digest_recomputes_a_range_without_calling_aws(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    service = await sentry_snapshot(tmp_path, monkeypatch)
+    FakeAws.calls = []
+    full = await service.digest()
+    assert full["summary"]["requests"] == 48_000 and "p95_is_approximate" not in full["summary"]
+    assert full["incidents"][0]["sentry_events"] == 30 and full["sentry"]["error_events"] == 30
+
+    last_day = await service.digest(days=1)
+    assert last_day["period"]["hours"] == 24 and last_day["summary"]["requests"] == 24_000
+    assert last_day["summary"]["incidents"] == 0 and last_day["summary"]["p95_is_approximate"]
+    assert last_day["summary"]["previous_period"]["errors"] == 400  # the day before had the incident
+    assert last_day["sentry"]["error_events"] == 0 and last_day["sentry"]["new_issues"] == 0
+    assert FakeAws.calls == []
+
+    with pytest.raises(ValueError, match="Unknown service"):
+        await service.digest(service="Web")
+
+
+def test_ranges_by_local_days() -> None:
+    from executive_copilot.services.ops_digest import resolve_range
+
+    hours = [{"t": (START + timedelta(hours=h)).isoformat()} for h in range(72)]
+    start, end = resolve_range(hours, TZ, from_date="2026-11-11", to_date="2026-11-11")
+    assert (start, end) == (START + timedelta(hours=24), START + timedelta(hours=48))
+    with pytest.raises(ValueError):
+        resolve_range(hours, TZ, from_date="2026-12-01")
+
+
+@pytest.mark.asyncio
+async def test_export_builds_a_deck_for_the_range_on_screen(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from io import BytesIO
+
+    from pptx import Presentation
+
+    service = await sentry_snapshot(tmp_path, monkeypatch)
+    hours = service.store.load()["services"][0]["hours"]  # type: ignore[index]
+    content, name = service.export("API", hours[0]["t"], hours[24]["t"])
+    assert name.endswith(".pptx") and name.startswith("Operacion-API-")
+    deck = Presentation(BytesIO(content))
+    titles = [
+        next((s.text_frame.text for s in slide.shapes if s.has_text_frame and s.text_frame.text), "")
+        for slide in deck.slides
+    ]
+    texts = " ".join(s.text_frame.text for slide in deck.slides for s in slide.shapes if s.has_text_frame)
+    assert "Resumen" in titles and "Incidentes detectados" in titles and "Errores de la aplicación (Sentry)" in titles
+    assert "1 incidente detectado" in texts and "24 h" in texts  # a 24-hour range, charted hour by hour
+    charts = [s for slide in deck.slides for s in slide.shapes if s.has_chart]
+    assert len(charts[0].chart.plots[0].categories) == 24

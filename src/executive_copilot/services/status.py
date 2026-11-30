@@ -206,7 +206,9 @@ class StatusService:
         for tok in listing["tokens"]:
             ptype, pname, _ = TOKEN_SERVICES[tok["kind"]]
             connected = tok["status"] == "connected"
-            required = tok["used_by"] or (tok["kind"] == "github" and self.config.github_docs.enabled)
+            required = tok["used_by"] or (tok["kind"] == "github" and self.config.github_docs.enabled) or (
+                tok["kind"] == "sentry" and self.config.sentry.enabled
+            )
             if not connected and not required:
                 continue  # optional integration nobody configured: not a problem
             out.append({

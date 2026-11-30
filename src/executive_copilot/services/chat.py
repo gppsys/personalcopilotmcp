@@ -74,7 +74,12 @@ de forma breve y concreta, con viñetas cuando ayuden.
 Tienes herramientas para consultar su agenda, tareas de Asana, seguimientos,
 compromisos y delegaciones, buscar correos, buscar y leer su bóveda de
 Obsidian (reuniones, personas, proyectos) y revisar correos que requieren algo en el calendario.
-Úsalas antes de responder sobre su información; no inventes datos.
+También ves la operación de producción (vista Operación: disponibilidad, errores 5xx,
+latencia, incidentes, cobertura de monitoreo, despliegues) con get_operations, y los
+errores de la aplicación en Sentry con search_sentry_issues y get_sentry_issue.
+Úsalas antes de responder sobre su información; no inventes datos. Al hablar de
+operación di de cuándo es la lectura (read_from_aws_at) y no inventes causas: los
+cambios o issues de Sentry cercanos a un incidente son pistas, no pruebas.
 
 Tú NO ejecutas cambios. Para cualquier cambio usa una herramienta propose_*:
 eso muestra una tarjeta que el usuario confirma. Después de proponer, di
@@ -138,6 +143,38 @@ TOOLS: list[dict[str, Any]] = [
         ["note", "section"],
     ),
     _fn("get_person_context", "Nota de una persona, notas que la enlazan y menciones recientes.", {"name": STR}, ["name"]),
+    _fn(
+        "get_operations",
+        "Salud de producción (vista Operación): disponibilidad, uptime, 5xx, latencia p95, un renglón por día, "
+        "incidentes con cambios e issues de Sentry previos, huecos de monitoreo, dependencias y despliegues. "
+        "Usa la última lectura de AWS (rápido); refresh=true lee AWS de nuevo (~20 s) solo si piden datos actuales.",
+        {
+            "service": {"type": ["string", "null"], "description": "Servicio o null para el principal"},
+            "days": {"type": ["integer", "null"], "description": "Solo los últimos N días o null"},
+            "from_date": {"type": ["string", "null"], "description": "Primer día YYYY-MM-DD o null"},
+            "to_date": {"type": ["string", "null"], "description": "Último día YYYY-MM-DD (incluido) o null"},
+            "refresh": {"type": "boolean"},
+        },
+        ["service", "days", "from_date", "to_date", "refresh"],
+    ),
+    _fn(
+        "search_sentry_issues",
+        "Errores de la aplicación en Sentry. query usa la sintaxis de Sentry (null = is:unresolved; "
+        "ej. 'firstSeen:-24h', 'level:error TimeoutException'). sort: freq|date|new|user.",
+        {
+            "query": NULLABLE_STR,
+            "project": {"type": ["string", "null"], "description": "Slug del proyecto o null para todos"},
+            "days": {"type": "integer", "description": "Ventana 1-90"},
+            "sort": {"type": "string", "enum": ["freq", "date", "new", "user", "trends"]},
+        },
+        ["query", "project", "days", "sort"],
+    ),
+    _fn(
+        "get_sentry_issue",
+        "Detalle de un issue de Sentry (id o short id) con el stack trace y tags de su último evento.",
+        {"issue": STR},
+        ["issue"],
+    ),
     _fn(
         "review_email_calendar_requests",
         "Revisa correos de Outlook que requieren algo en el calendario (tarda ~20 s).",
@@ -231,6 +268,9 @@ STEP_LABELS = {
     "read_vault_note": "Leí una nota",
     "get_person_context": "Revisé a una persona",
     "review_email_calendar_requests": "Revisé correos para el calendario",
+    "get_operations": "Revisé la operación de producción",
+    "search_sentry_issues": "Busqué errores en Sentry",
+    "get_sentry_issue": "Revisé un issue de Sentry",
 }
 
 
@@ -324,7 +364,10 @@ class WorkspaceChat:
             actions.append(action)
             return json.dumps({"status": "shown_to_user_for_confirmation"})
 
-        detail = args.get("query") or args.get("name") or args.get("note") or args.get("folder") or ""
+        detail = (
+            args.get("query") or args.get("name") or args.get("note") or args.get("folder")
+            or args.get("issue") or args.get("service") or ""
+        )
         steps.append({"tool": name, "label": STEP_LABELS.get(name, name), "detail": str(detail)})
         try:
             result = await self._read(name, args)
@@ -363,6 +406,23 @@ class WorkspaceChat:
             if name == "read_vault_note":
                 return index.read(args["note"], section=args.get("section"), max_chars=5000)
             return index.person_context(args["name"])
+        if name == "get_operations":
+            from executive_copilot.services.ops import OpsService
+
+            days = args.get("days")
+            return await OpsService(ws.config, ws.credential_manager).digest(
+                args.get("service"), int(days) if days else None, args.get("from_date"), args.get("to_date"),
+                bool(args.get("refresh")),
+            )
+        if name in ("search_sentry_issues", "get_sentry_issue"):
+            from executive_copilot.services.sentry import SentryService
+
+            sentry = SentryService(ws.config, ws.credential_manager)
+            if name == "get_sentry_issue":
+                return await sentry.issue(args["issue"])
+            return await sentry.issues(
+                args.get("query"), args.get("project"), int(args.get("days") or 14), 10, args.get("sort") or "freq"
+            )
         if name == "review_email_calendar_requests":
             service = ws.email_calendar()
             try:

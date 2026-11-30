@@ -6,7 +6,7 @@ import time
 from datetime import date
 from typing import TYPE_CHECKING, Any
 
-from fastapi import APIRouter, HTTPException, Request
+from fastapi import APIRouter, HTTPException, Request, Response
 from pydantic import BaseModel, Field
 
 from executive_copilot.logging import get_logger
@@ -448,6 +448,19 @@ def create_workspace_router(config_dir: Path, credential_manager: CredentialMana
         """Validate the AWS profile, read CloudWatch and store the new reading."""
         result: dict[str, Any] = await ops().refresh()
         return result
+
+    @router.get("/ops/export")
+    async def ops_export(service: str | None = None, start: str | None = None, end: str | None = None) -> Response:
+        """PowerPoint of the stored reading for one service and range (no AWS calls)."""
+        try:
+            content, filename = ops().export(service, start, end)
+        except ValueError as e:
+            raise HTTPException(status_code=400, detail=str(e)) from e
+        return Response(
+            content,
+            media_type="application/vnd.openxmlformats-officedocument.presentationml.presentation",
+            headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+        )
 
     # --- security ---------------------------------------------------------
 

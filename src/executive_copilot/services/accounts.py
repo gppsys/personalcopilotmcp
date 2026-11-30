@@ -34,8 +34,9 @@ TOKEN_SERVICES: dict[str, tuple[str, str, str]] = {
     "openai": ("ai", "openai", "api_key"),
     "github": ("code", "github", "access_token"),
     "bookstack": ("wiki", "bookstack", "access_token"),
+    "sentry": ("monitoring", "sentry", "access_token"),
 }
-TOKEN_LABEL = {"asana": "Asana", "slack": "Slack", "openai": "OpenAI (IA del servidor)", "github": "GitHub", "bookstack": "Wiki (BookStack)"}
+TOKEN_LABEL = {"asana": "Asana", "slack": "Slack", "openai": "OpenAI (IA del servidor)", "github": "GitHub", "bookstack": "Wiki (BookStack)", "sentry": "Sentry"}
 
 
 class AccountsService:
@@ -190,6 +191,15 @@ class AccountsService:
                 raise ValueError("Falta wiki.base_url en la configuración")
             total = await BookStackProvider(self.cm, wiki.base_url, account).count_books()
             return f"Wiki OK · {total} libros visibles"
+        if kind == "sentry":
+            from types import SimpleNamespace
+
+            from executive_copilot.services.sentry import SentryService
+
+            settings = self.config.sentry.model_copy(update={"enabled": True, "account": account})
+            service = SentryService(SimpleNamespace(sentry=settings), self.cm)
+            projects = (await service.projects())["projects"]
+            return f"Sentry OK · {service._org} · {len(projects)} proyectos"
         raise ValueError(f"Tipo desconocido: {kind}")
 
     # --- changes ------------------------------------------------------------

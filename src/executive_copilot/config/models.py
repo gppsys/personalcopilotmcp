@@ -364,6 +364,21 @@ class WikiConfig(BaseModel):
     max_chars: int = Field(default=6000, ge=500, le=40000, description="Default size cap of a page read")
 
 
+class SentryConfig(BaseModel):
+    """Application errors from Sentry, read live through its REST API.
+
+    The auth token is stored in Cuentas (kind "sentry"); an organization token or a
+    user token with org:read, project:read and event:read is enough.
+    """
+
+    enabled: bool = Field(default=False, description="Expose the Sentry tools and read it in Operación")
+    base_url: str = Field(default="https://sentry.io", description="Sentry address (https://de.sentry.io for EU, or self-hosted)")
+    organization: str = Field(default="", description="Organization slug (empty: the only one the token sees)")
+    account: str = Field(default="default", description="Credential account holding the auth token")
+    environment: str | None = Field(default=None, description="Only this environment (e.g. production); null = all")
+    top_issues: int = Field(default=15, ge=1, le=50, description="Issues kept per service in the Operación reading")
+
+
 class GitHubDocsConfig(BaseModel):
     """Markdown docs of GitHub repositories, mirrored locally and searchable with the vault.
 
@@ -442,6 +457,7 @@ class OpsServiceConfig(BaseModel):
     domain: str | None = Field(default=None, description="Public host name (to look for a Route 53 health check)")
     repo: str | None = Field(default=None, description="GitHub repository, owner/name")
     deploy_workflow: str | None = Field(default=None, description="Workflow file that deploys to production")
+    sentry_projects: list[str] = Field(default_factory=list, description="Sentry project slugs of this service")
 
 
 class OpsConfig(BaseModel):
@@ -557,6 +573,7 @@ class AppConfig(BaseSettings):
     obsidian: ObsidianConfig = Field(default_factory=ObsidianConfig)
     github_docs: GitHubDocsConfig = Field(default_factory=GitHubDocsConfig)
     wiki: WikiConfig = Field(default_factory=WikiConfig)
+    sentry: SentryConfig = Field(default_factory=SentryConfig)
     knowledge: KnowledgeConfig = Field(default_factory=KnowledgeConfig)
     calendar_defaults: CalendarDefaultsConfig = Field(default_factory=CalendarDefaultsConfig)
     email_calendar: EmailCalendarConfig = Field(default_factory=EmailCalendarConfig)
