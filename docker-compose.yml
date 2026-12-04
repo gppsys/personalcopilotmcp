@@ -21,6 +21,11 @@ x-copilot: &copilot
     - ${OBSIDIAN_VAULT_PATH:?Set OBSIDIAN_VAULT_PATH in .env}:${OBSIDIAN_VAULT_PATH}
     # AWS CLI profiles, read-only: the Operación view reads CloudWatch with them.
     - ${AWS_CONFIG_DIR:-~/.aws}:/root/.aws:ro
+    # Music library (optional, read-only: files are never moved or written), at the
+    # same absolute path, and Swinsian's library folder for play counts. When unset
+    # they fall back to harmless placeholders.
+    - ${MUSIC_LIBRARY_PATH:-.}:${MUSIC_LIBRARY_PATH:-/mnt/no-music}:ro
+    - ${SWINSIAN_DIR:-./config}:/swinsian:ro
   environment:
     - UV_PROJECT_ENVIRONMENT=/opt/venv
     - TZ=${TZ:-America/Mexico_City}

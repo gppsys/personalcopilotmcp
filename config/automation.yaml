@@ -122,3 +122,13 @@ automation_jobs:
   settings:
     repo: gppsys/obsidian     # token: Cuentas, code/github, account = repo owner
     mirror_dir: obsidian_backup
+
+- job_name: music_sync
+  job_type: music_sync
+  enabled: true
+  schedule: '*/15 * * * *'    # music tags (incremental, read-only) + new plays from Swinsian
+
+- job_name: music_obsidian
+  job_type: music_obsidian
+  enabled: true
+  schedule: 30 9,15,21 * * *  # writes the music notes on music.obsidian_day (29); a missed day catches up on the next check

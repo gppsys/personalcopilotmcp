@@ -749,6 +749,66 @@ class SecurityScanJob(Job):
         )
 
 
+class MusicSyncJob(Job):
+    """Index music file tags (read-only) and record new plays from Swinsian."""
+
+    async def execute(self) -> JobResult:
+        import asyncio
+
+        from executive_copilot.services.music_index import MusicIndexError, build_music_index
+
+        started_at = datetime.utcnow()
+        config = self._container.config
+        if not config.music.enabled:
+            return JobResult(job_name=self.name, status=JobStatus.SKIPPED, started_at=started_at,
+                             details={"reason": "music.enabled is false"})
+        try:
+            index = build_music_index(config)
+            stats = await asyncio.to_thread(index.refresh, bool(self._settings.get("force", False)))
+            stats.update(await asyncio.to_thread(index.sync_swinsian))
+        except MusicIndexError as e:
+            return JobResult(job_name=self.name, status=JobStatus.FAILED, started_at=started_at,
+                             error_message=str(e))
+        return JobResult(
+            job_name=self.name,
+            status=JobStatus.COMPLETED,
+            started_at=started_at,
+            items_processed=stats["added"] + stats["updated"] + stats.get("new_plays", 0),
+            details=stats,
+        )
+
+
+class MusicObsidianJob(Job):
+    """Monthly library notes in Obsidian; checks often, writes only when the month's export is owed."""
+
+    async def execute(self) -> JobResult:
+        from executive_copilot.services.music_index import MusicIndexError
+        from executive_copilot.services.music_notes import build_music_notes
+
+        started_at = datetime.utcnow()
+        config = self._container.config
+        if not config.music.enabled or not config.music.obsidian_folder:
+            return JobResult(job_name=self.name, status=JobStatus.SKIPPED, started_at=started_at,
+                             details={"reason": "music or music.obsidian_folder is off"})
+        ai_service = None
+        if config.music.use_ai:
+            try:
+                ai_service = self._container.ai
+            except Exception as e:
+                self._logger.warning("AI unavailable, listening notes without comment", error=str(e))
+        try:
+            notes = build_music_notes(config, ai_service)
+            stats = await notes.export(force=bool(self._settings.get("force", False)))
+        except MusicIndexError as e:
+            return JobResult(job_name=self.name, status=JobStatus.FAILED, started_at=started_at,
+                             error_message=str(e))
+        if stats.get("skipped"):
+            return JobResult(job_name=self.name, status=JobStatus.SKIPPED, started_at=started_at,
+                             details={"reason": f"next export on {stats['next_due']}"})
+        return JobResult(job_name=self.name, status=JobStatus.COMPLETED, started_at=started_at,
+                         items_processed=stats["written"], details=stats)
+
+
 # Job registry
 JOB_TYPES: dict[str, type[Job]] = {
     "email_sync": EmailSyncJob,
@@ -768,4 +828,6 @@ JOB_TYPES: dict[str, type[Job]] = {
     "knowledge_sync": KnowledgeSyncJob,
     "security_scan": SecurityScanJob,
     "obsidian_backup": ObsidianBackupJob,
+    "music_sync": MusicSyncJob,
+    "music_obsidian": MusicObsidianJob,
 }

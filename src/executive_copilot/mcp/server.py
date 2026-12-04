@@ -4456,6 +4456,12 @@ Keep it concise and actionable. Focus on what's most important for this specific
     from executive_copilot.mcp.ops import register_ops_tools
 
     register_ops_tools(mcp, config, credential_manager)
+
+    # Personal: only offered when configured, so other setups pay no tool-list tokens for it.
+    if config.music.enabled:
+        from executive_copilot.mcp.music import register_music_tools
+
+        register_music_tools(mcp, config, credential_manager)
     logger.info("MCP server configured with multi-account aggregation tools")
     return mcp
 

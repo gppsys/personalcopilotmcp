@@ -769,6 +769,272 @@
           </div>
         </section>
 
+        <!-- ============ MÚSICA ============ -->
+        <section x-show="view === 'music'" x-cloak>
+          <template x-if="!music"><div class="p-6 text-sm text-slate-500">Cargando…</div></template>
+          <template x-if="music && !music.enabled">
+            <div class="rounded-2xl p-6 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-sm text-slate-600 dark:text-slate-300">
+              La música está desactivada. Actívala con <code class="text-xs">music.enabled: true</code> en config.local.yaml.
+            </div>
+          </template>
+          <template x-if="music?.error">
+            <div class="rounded-2xl p-4 bg-amber-50 border border-amber-200 text-amber-800 dark:bg-amber-950/40 dark:border-amber-900 dark:text-amber-200 text-sm" x-text="music.error"></div>
+          </template>
+          <template x-if="music?.overview">
+            <div>
+              <div class="mb-6 flex flex-wrap items-end gap-3">
+                <div class="min-w-0">
+                  <h2 class="text-2xl md:text-3xl font-semibold tracking-tight">Tu música</h2>
+                  <p class="text-slate-500 dark:text-slate-400 mt-1 text-sm">
+                    <span x-text="'Indexada ' + (music.last_sync ? ago(music.last_sync.started_at) : (music.overview.indexed_at ? ago(music.overview.indexed_at) : '–'))"></span>
+                    <span x-show="music.overview.history_since" x-text="' · historial con fecha desde ' + shortDate(music.overview.history_since)"></span>
+                  </p>
+                </div>
+                <div class="ml-auto flex items-center gap-1 rounded-lg bg-slate-100 dark:bg-slate-800 p-1 text-sm">
+                  <template x-for="d in [7, 30, 90, 365]" :key="d">
+                    <button @click="musicDays = d; loadMusic()" class="px-2.5 py-1 rounded-md"
+                      :class="musicDays === d ? 'bg-white dark:bg-slate-700 shadow-sm font-medium' : 'text-slate-500 dark:text-slate-400'"
+                      x-text="d === 365 ? '1 año' : d + ' días'"></button>
+                  </template>
+                </div>
+              </div>
+
+              <div class="grid grid-cols-2 lg:grid-cols-4 gap-3 mb-6">
+                <template x-for="s in musicStats()" :key="s.label">
+                  <div class="rounded-2xl p-4 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm">
+                    <div class="text-xs uppercase tracking-wide text-slate-500 dark:text-slate-400" x-text="s.label"></div>
+                    <div class="mt-1 text-3xl font-semibold tabular-nums" x-text="s.value"></div>
+                    <div class="text-xs text-slate-500 dark:text-slate-400 mt-1 truncate" x-text="s.hint"></div>
+                  </div>
+                </template>
+              </div>
+
+              <div class="grid lg:grid-cols-5 gap-5 mb-5">
+                <div class="lg:col-span-3 self-start rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm">
+                  <div class="px-5 py-4 border-b border-slate-100 dark:border-slate-800 flex flex-wrap items-center gap-2">
+                    <h3 class="font-semibold">Lo que escuchaste</h3>
+                    <div class="ml-auto flex gap-1 text-xs">
+                      <template x-for="b in [['artist','Artistas'],['album','Álbumes'],['track','Canciones'],['genre','Géneros']]" :key="b[0]">
+                        <button @click="musicBy = b[0]" class="px-2 py-1 rounded-md"
+                          :class="musicBy === b[0] ? 'bg-indigo-50 text-indigo-700 dark:bg-indigo-500/15 dark:text-indigo-300 font-medium' : 'text-slate-500 hover:text-slate-800 dark:hover:text-slate-200'"
+                          x-text="b[1]"></button>
+                      </template>
+                    </div>
+                  </div>
+                  <div class="p-5">
+                    <template x-if="music.history_error"><div class="text-sm text-slate-500" x-text="music.history_error"></div></template>
+                    <template x-if="!music.history_error && !musicTop().length"><div class="text-sm text-slate-500">Sin reproducciones en este periodo.</div></template>
+                    <div class="space-y-1.5">
+                      <template x-for="r in musicTop()" :key="r.name">
+                        <div class="grid grid-cols-[minmax(5rem,42%)_1fr_2.5rem] items-center gap-3 text-sm py-0.5 rounded hover:bg-slate-50 dark:hover:bg-slate-800/50"
+                          :title="r.name + ' · ' + r.plays + ' reproducciones · ' + r.min + ' min'">
+                          <button @click="musicBy === 'artist' ? openMusic(r.name) : (musicBy === 'album' ? openMusic(r.name.split(' — ')[0], r.name.split(' — ').slice(1).join(' — ')) : null)"
+                            class="truncate text-left" :class="['artist','album'].includes(musicBy) ? 'hover:underline' : 'cursor-default'" x-text="r.name"></button>
+                          <div class="h-3"><div class="h-3 rounded-r bg-indigo-500 dark:bg-indigo-400" :style="'width:' + Math.max(2, 100 * r.plays / musicMax(musicTop())) + '%'"></div></div>
+                          <div class="text-right tabular-nums text-slate-600 dark:text-slate-300" x-text="r.plays"></div>
+                        </div>
+                      </template>
+                    </div>
+
+                    <div class="mt-6" x-show="music.per_day">
+                      <div class="flex items-baseline text-xs text-slate-500 dark:text-slate-400 mb-2">
+                        <span x-text="musicDays > 90 ? 'Reproducciones por semana' : 'Reproducciones por día'"></span>
+                        <span class="ml-auto tabular-nums text-slate-700 dark:text-slate-200" x-text="musicHover ? musicHover.label + ' · ' + musicHover.plays + ' reproducciones · ' + musicHover.min + ' min' : ''"></span>
+                      </div>
+                      <div class="h-28 flex items-end border-b border-slate-200 dark:border-slate-700" :class="musicSeries().length > 60 ? 'gap-px' : 'gap-0.5'" @mouseleave="musicHover = null">
+                        <template x-for="d in musicSeries()" :key="d.key">
+                          <div class="flex-1 h-full flex items-end cursor-default" @mouseenter="musicHover = d" :title="d.label + ': ' + d.plays">
+                            <div class="w-full rounded-t" :class="musicHover?.key === d.key ? 'bg-indigo-700 dark:bg-indigo-300' : 'bg-indigo-500 dark:bg-indigo-400'"
+                              :style="'height:' + (d.plays ? Math.max(3, 100 * d.plays / musicMax(musicSeries())) : 0) + '%'"></div>
+                          </div>
+                        </template>
+                      </div>
+                      <div class="flex justify-between text-[11px] text-slate-400 mt-1 tabular-nums">
+                        <span x-text="musicSeries()[0]?.label"></span><span x-text="musicSeries().at(-1)?.label"></span>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+
+                <div class="lg:col-span-2 space-y-5">
+                  <div class="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm">
+                    <div class="px-5 py-4 border-b border-slate-100 dark:border-slate-800 flex items-center">
+                      <h3 class="font-semibold">Obsidian</h3>
+                      <a x-show="music.obsidian?.vault" :href="obsidianUrl(music.obsidian?.library_note)" class="ml-auto text-xs text-indigo-600 dark:text-indigo-400 hover:underline">Abrir Biblioteca</a>
+                    </div>
+                    <div class="p-5 text-sm space-y-2">
+                      <template x-if="music.obsidian?.error"><div class="text-amber-700 dark:text-amber-300" x-text="music.obsidian.error"></div></template>
+                      <template x-if="!music.obsidian?.error">
+                        <div class="space-y-1 text-slate-600 dark:text-slate-300">
+                          <div>Carpeta <span class="font-medium text-slate-900 dark:text-slate-100" x-text="music.obsidian?.folder"></span></div>
+                          <div>Última actualización: <span class="text-slate-900 dark:text-slate-100" x-text="music.obsidian?.last_export ? ago(music.obsidian.last_export) : 'nunca'"></span></div>
+                          <div>Siguiente: <span class="text-slate-900 dark:text-slate-100" x-text="music.obsidian?.due ? 'en la próxima revisión' : shortDate(music.obsidian?.next_due)"></span>
+                            <span class="text-slate-400" x-text="'(cada mes el día ' + music.obsidian?.day + ')'"></span></div>
+                        </div>
+                      </template>
+                      <button @click="exportMusic()" :disabled="!!(musicBusy || music.obsidian?.error)"
+                        class="mt-2 inline-flex items-center gap-2 px-3 py-1.5 rounded-lg text-sm font-medium bg-indigo-600 hover:bg-indigo-500 text-white disabled:opacity-50">
+                        <span class="w-4 h-4" :class="musicBusy ? 'animate-spin' : ''" x-html="icons.sync"></span>
+                        <span x-text="musicBusy ? 'Escribiendo notas…' : 'Actualizar ahora'"></span>
+                      </button>
+                    </div>
+                  </div>
+
+                  <div class="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm" x-show="(music.history?.artist?.new_artists || []).length">
+                    <div class="px-5 py-4 border-b border-slate-100 dark:border-slate-800"><h3 class="font-semibold">Descubrimientos</h3></div>
+                    <div class="p-3 flex flex-wrap gap-1.5">
+                      <template x-for="a in (music.history?.artist?.new_artists || [])" :key="a">
+                        <button @click="openMusic(a)" class="text-xs px-2 py-1 rounded-full bg-slate-100 dark:bg-slate-800 hover:bg-indigo-50 dark:hover:bg-indigo-500/15" x-text="a"></button>
+                      </template>
+                    </div>
+                  </div>
+
+                  <div class="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm">
+                    <div class="px-5 py-4 border-b border-slate-100 dark:border-slate-800 flex flex-wrap items-center gap-2">
+                      <h3 class="font-semibold">Biblioteca</h3>
+                      <div class="ml-auto flex gap-1 text-xs">
+                        <template x-for="b in [['genres','Géneros'],['decades','Décadas'],['formats','Formatos']]" :key="b[0]">
+                          <button @click="musicLib = b[0]" class="px-2 py-1 rounded-md"
+                            :class="musicLib === b[0] ? 'bg-indigo-50 text-indigo-700 dark:bg-indigo-500/15 dark:text-indigo-300 font-medium' : 'text-slate-500 hover:text-slate-800 dark:hover:text-slate-200'"
+                            x-text="b[1]"></button>
+                        </template>
+                      </div>
+                    </div>
+                    <div class="p-5 space-y-1.5">
+                      <template x-for="r in musicLibRows()" :key="r.name">
+                        <div class="grid grid-cols-[minmax(5rem,45%)_1fr_3rem] items-center gap-3 text-sm" :title="r.name + ' · ' + r.value.toLocaleString('es-MX') + ' pistas'">
+                          <button @click="musicLib === 'genres' ? searchMusicBy({ genre: r.name }) : null" class="truncate text-left" :class="musicLib === 'genres' ? 'hover:underline' : 'cursor-default'" x-text="r.name"></button>
+                          <div class="h-3"><div class="h-3 rounded-r bg-indigo-500 dark:bg-indigo-400" :style="'width:' + Math.max(2, 100 * r.value / r.max) + '%'"></div></div>
+                          <div class="text-right tabular-nums text-slate-600 dark:text-slate-300" x-text="r.value.toLocaleString('es-MX')"></div>
+                        </div>
+                      </template>
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              <div class="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm mb-5">
+                <div class="px-5 py-4 border-b border-slate-100 dark:border-slate-800 flex flex-wrap items-center gap-2">
+                  <h3 class="font-semibold mr-2">Explorar</h3>
+                  <input x-model="musicQuery" @keydown.enter="searchMusic()" placeholder="Artista, álbum, canción, género…"
+                    class="flex-1 min-w-[12rem] text-sm rounded-lg border-slate-300 dark:border-slate-700 dark:bg-slate-800 px-3 py-1.5">
+                  <select x-model="musicGroup" @change="searchMusic()" class="text-sm rounded-lg border-slate-300 dark:border-slate-700 dark:bg-slate-800 px-2 py-1.5">
+                    <option value="album">Álbumes</option><option value="artist">Artistas</option><option value="track">Canciones</option>
+                  </select>
+                  <select x-model="musicSort" @change="searchMusic()" class="text-sm rounded-lg border-slate-300 dark:border-slate-700 dark:bg-slate-800 px-2 py-1.5">
+                    <option value="relevance">Relevancia</option><option value="plays">Más escuchado</option><option value="recent">Escuchado hace poco</option>
+                    <option value="added">Agregado hace poco</option><option value="year">Más antiguo</option><option value="newest">Más reciente</option><option value="random">Al azar</option>
+                  </select>
+                  <label class="text-xs text-slate-500 dark:text-slate-400 flex items-center gap-1.5"><input type="checkbox" x-model="musicUnplayed" @change="searchMusic()" class="accent-indigo-500"> sin escuchar</label>
+                  <button @click="searchMusic()" class="text-sm px-3 py-1.5 rounded-lg bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-900">Buscar</button>
+                </div>
+                <div class="p-2">
+                  <div class="px-3 py-1 text-xs text-slate-500" x-show="musicResults" x-text="musicResults ? musicResults.matched_tracks.toLocaleString('es-MX') + ' pistas coinciden' + (musicFilter.genre ? ' · género: ' + musicFilter.genre : '') : ''"></div>
+                  <template x-if="musicResults && !musicResults.results.length"><div class="p-6 text-sm text-slate-500">Nada coincide.</div></template>
+                  <div class="divide-y divide-slate-100 dark:divide-slate-800">
+                    <template x-for="(r, i) in (musicResults?.results || [])" :key="i">
+                      <button @click="musicResults.group === 'artist' ? openMusic(r.artist) : openMusic(r.artist, r.album)"
+                        class="w-full text-left flex items-center gap-3 px-3 py-2 rounded-xl hover:bg-slate-50 dark:hover:bg-slate-800/60">
+                        <div class="min-w-0 flex-1">
+                          <div class="text-sm font-medium truncate" x-text="musicResults.group === 'artist' ? r.artist : (musicResults.group === 'album' ? (r.album || '(sin álbum)') : r.title)"></div>
+                          <div class="text-xs text-slate-500 dark:text-slate-400 truncate" x-text="musicLine(r, musicResults.group)"></div>
+                        </div>
+                        <span class="text-xs text-slate-500 tabular-nums shrink-0" x-show="r.plays" x-text="r.plays + ' ▶'"></span>
+                      </button>
+                    </template>
+                  </div>
+                </div>
+              </div>
+
+              <div class="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm">
+                <div class="px-5 py-4 border-b border-slate-100 dark:border-slate-800"><h3 class="font-semibold">Agregado recientemente</h3></div>
+                <div class="p-2 grid sm:grid-cols-2">
+                  <template x-for="a in (music.overview.recently_added_albums || [])" :key="a">
+                    <button @click="openMusic(a.split(' — ')[0], a.split(' — ').slice(1).join(' — ').replace(/ \(\d{4}-\d{2}-\d{2}\)$/, ''))"
+                      class="text-left text-sm px-3 py-2 rounded-xl hover:bg-slate-50 dark:hover:bg-slate-800/60 truncate" x-text="a"></button>
+                  </template>
+                </div>
+              </div>
+            </div>
+          </template>
+
+          <!-- Album / artist detail -->
+          <template x-if="musicDetail">
+            <div class="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-slate-900/50 p-0 sm:p-6" @click.self="musicDetail = null" @keydown.escape.window="musicDetail = null">
+              <div class="w-full sm:max-w-2xl max-h-[88vh] overflow-y-auto scroll-thin rounded-t-2xl sm:rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-xl">
+                <div class="sticky top-0 bg-white/95 dark:bg-slate-900/95 backdrop-blur px-5 py-4 border-b border-slate-100 dark:border-slate-800 flex items-start gap-3">
+                  <div class="min-w-0">
+                    <h3 class="font-semibold text-lg truncate" x-text="musicDetail.loading ? 'Cargando…' : (musicDetail.album || musicDetail.artist || (musicDetail.candidates ? 'Varios coinciden' : (musicDetail.matched_artists ? musicDetail.matched_artists.join(', ') : '')))"></h3>
+                    <div class="text-sm text-slate-500 dark:text-slate-400" x-text="musicDetail.album ? [musicDetail.artist, musicDetail.year, musicDetail.genre, musicDetail.label].filter(Boolean).join(' · ') : (musicDetail.genres || []).join(', ')"></div>
+                  </div>
+                  <button @click="musicDetail = null" class="ml-auto p-1.5 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800" title="Cerrar"><span class="block w-4 h-4" x-html="icons.close"></span></button>
+                </div>
+                <div class="p-5 text-sm">
+                  <template x-if="musicDetail.error"><div class="text-slate-500" x-text="musicDetail.error"></div></template>
+                  <template x-if="musicDetail.candidates">
+                    <div class="space-y-1">
+                      <div class="text-slate-500 mb-2" x-text="musicDetail.hint"></div>
+                      <template x-for="c in musicDetail.candidates" :key="c.artist + c.album">
+                        <button @click="openMusic(c.artist, c.album)" class="w-full text-left px-3 py-2 rounded-xl hover:bg-slate-50 dark:hover:bg-slate-800/60">
+                          <span class="font-medium" x-text="c.album"></span> <span class="text-slate-500" x-text="'· ' + c.artist + (c.year ? ' · ' + c.year : '')"></span>
+                        </button>
+                      </template>
+                    </div>
+                  </template>
+                  <template x-if="musicDetail.album && Array.isArray(musicDetail.tracks)">
+                    <div>
+                      <div class="flex flex-wrap gap-x-4 gap-y-1 text-xs text-slate-500 dark:text-slate-400 mb-3">
+                        <span x-text="musicDetail.tracks.length + ' pistas · ' + musicDetail.dur"></span>
+                        <span x-text="musicDetail.fmt"></span>
+                        <span x-show="musicDetail.plays" x-text="musicDetail.plays + ' reproducciones'"></span>
+                        <span x-show="musicDetail.added" x-text="'agregado ' + shortDate(musicDetail.added)"></span>
+                      </div>
+                      <table class="w-full">
+                        <template x-for="t in musicDetail.tracks" :key="t.n + t.title">
+                          <tr class="border-t border-slate-100 dark:border-slate-800">
+                            <td class="py-1.5 pr-3 w-10 text-slate-400 tabular-nums" x-text="t.n ?? ''"></td>
+                            <td class="py-1.5 pr-3"><span x-text="t.title"></span><span class="text-slate-500" x-show="t.artist" x-text="' · ' + t.artist"></span></td>
+                            <td class="py-1.5 pr-3 text-right text-slate-500 tabular-nums" x-text="t.plays ? t.plays + ' ▶' : ''"></td>
+                            <td class="py-1.5 text-right text-slate-500 tabular-nums w-14" x-text="t.dur ?? ''"></td>
+                          </tr>
+                        </template>
+                      </table>
+                      <div class="mt-3 text-xs text-slate-400 break-all" x-text="musicDetail.folder"></div>
+                    </div>
+                  </template>
+                  <template x-if="!musicDetail.album && musicDetail.albums">
+                    <div>
+                      <div class="flex flex-wrap gap-x-4 gap-y-1 text-xs text-slate-500 dark:text-slate-400 mb-3">
+                        <span x-text="musicDetail.albums.length + ' álbumes · ' + musicDetail.tracks + ' pistas · ' + musicDetail.hours + ' h'"></span>
+                        <span x-show="musicDetail.plays" x-text="musicDetail.plays + ' reproducciones'"></span>
+                        <span x-show="musicDetail.last_played" x-text="'última ' + shortDate(musicDetail.last_played)"></span>
+                      </div>
+                      <div class="divide-y divide-slate-100 dark:divide-slate-800">
+                        <template x-for="a in musicDetail.albums" :key="a.artist + a.album">
+                          <button @click="openMusic(a.artist, a.album)" class="w-full text-left flex items-center gap-3 py-2 hover:bg-slate-50 dark:hover:bg-slate-800/60 rounded-lg px-2">
+                            <span class="w-10 text-slate-400 tabular-nums" x-text="a.year ?? ''"></span>
+                            <span class="flex-1 min-w-0 truncate" x-text="a.album || '(sin álbum)'"></span>
+                            <span class="text-xs text-slate-500 shrink-0" x-text="a.tracks + ' · ' + a.fmt"></span>
+                            <span class="text-xs text-slate-500 tabular-nums w-10 text-right shrink-0" x-text="a.plays ? a.plays + ' ▶' : ''"></span>
+                          </button>
+                        </template>
+                      </div>
+                      <template x-if="(musicDetail.most_played || []).length">
+                        <div class="mt-4">
+                          <div class="text-xs uppercase tracking-wide text-slate-500 mb-1">Más escuchadas</div>
+                          <template x-for="t in musicDetail.most_played" :key="t.title + t.album">
+                            <div class="flex gap-2 py-1"><span class="flex-1 truncate" x-text="t.title + ' · ' + (t.album || '')"></span><span class="text-slate-500 tabular-nums" x-text="t.plays + ' ▶'"></span></div>
+                          </template>
+                        </div>
+                      </template>
+                    </div>
+                  </template>
+                </div>
+              </div>
+            </div>
+          </template>
+        </section>
+
         <!-- ============ SEGURIDAD ============ -->
         <section x-show="view === 'security'" x-cloak>
           <div class="console rounded-2xl p-4 md:p-6 space-y-5 text-slate-200">
@@ -1695,6 +1961,7 @@ const ICONS = {
   pulse: svg('<path d="M3 12h4l3-8 4 16 3-8h4"/>'),
   shield: svg('<path d="M12 3l8 3v6c0 5-3.5 8.5-8 9-4.5-.5-8-4-8-9V6z"/><path d="M9 12l2 2 4-4"/>'),
   server: svg('<rect x="3" y="4" width="18" height="7" rx="2"/><rect x="3" y="13" width="18" height="7" rx="2"/><path d="M7 7.5h.01M7 16.5h.01"/>'),
+  music: svg('<path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/>'),
   spark: svg('<path d="M12 3l1.9 5.8L20 11l-6.1 2.2L12 19l-1.9-5.8L4 11l6.1-2.2z"/>'),
 };
 
@@ -1727,6 +1994,7 @@ function workspace() {
       { id: 'knowledge', label: 'Conocimiento', icon: 'note' },
       { id: 'map', label: 'Mapa de relaciones', icon: 'graph' },
       { id: 'accounts', label: 'Cuentas', icon: 'key', badge: true },
+      { id: 'music', label: 'Música', icon: 'music' },
       { id: 'security', label: 'Seguridad', icon: 'shield', badge: true },
       { id: 'ops', label: 'Operación', icon: 'server' },
       { id: 'status', label: 'Estado', icon: 'pulse', badge: true },
@@ -1739,7 +2007,7 @@ function workspace() {
     view: 'today',
     dark: document.documentElement.classList.contains('dark'),
     chatOpen: window.innerWidth >= 1280,
-    loading: { today: false, tasks: false, calendar: false, week: false, notes: false, sync: false, docs: false, map: false, accounts: false, testAll: false, status: false, checks: false, security: false, ops: false },
+    loading: { today: false, tasks: false, calendar: false, week: false, notes: false, sync: false, docs: false, map: false, accounts: false, testAll: false, status: false, checks: false, security: false, ops: false, music: false },
     busy: { task: false, event: false, note: false, cal: false }, toasts: [],
     overview: null, tasks: null, taskTab: 'asana', taskFilter: '',
     taskTabs: [
@@ -1766,6 +2034,8 @@ function workspace() {
     ],
     accountsData: null, tests: {}, addOpen: false,
     security: null, securityFilter: 'all', securityQuery: '', securityBusy: false, securityDev: false, securityRepo: '', newWatch: { product: '', custom: '', where: '' },
+    music: null, musicDays: 30, musicBy: 'artist', musicLib: 'genres', musicHover: null, musicQuery: '', musicGroup: 'album',
+    musicSort: 'relevance', musicUnplayed: false, musicFilter: {}, musicResults: null, musicDetail: null, musicBusy: false,
     ops: null, opsBusy: false, opsService: 0, opsRange: { mode: 'all' }, opsHover: null, opsDay: null, opsDayHover: null, opsOpenPrs: false, opsAllChanges: false,
     opsCharts: [
       { id: 'requests', title: 'Peticiones por hora', legend: [], fmt: n => new Intl.NumberFormat('es-MX').format(n) },
@@ -1843,6 +2113,7 @@ function workspace() {
       if (id === 'security') this.loadSecurity(!this.security);
       // Opening the view re-checks the AWS session; CloudWatch is only read when the stored reading is stale.
       if (id === 'ops') this.loadOps();
+      if (id === 'music') this.loadMusic();
       if (id === 'status') {
         this.loadStatus();
         if (!Object.keys(this.checks).length) this.runChecks(false);
@@ -1853,7 +2124,7 @@ function workspace() {
       ({ today: () => this.loadOverview(), tasks: () => this.loadTasks(),
          calendar: () => this.loadWeek(), notes: () => this.loadNotes(),
          knowledge: () => this.loadKnowledge(), map: () => this.loadGraph(), accounts: () => this.loadAccounts(),
-         security: () => this.loadSecurity(true), ops: () => this.refreshOps(),
+         security: () => this.loadSecurity(true), ops: () => this.refreshOps(), music: () => this.loadMusic(),
          status: () => { this.loadStatus(); this.runChecks(true); } })[this.view]();
     },
     errorsFor(view) {
@@ -1881,6 +2152,87 @@ function workspace() {
       if (id === 'security') { const m = this.security?.summary || this.overview?.security; return m ? ((m.critical || 0) + (m.high || 0)) || '' : ''; }
       if (id === 'calendar') return (this.review ? this.review.proposals.filter(p => !p.already_on_calendar).length : this.overview?.calendar_review?.pending?.length) || '';
       return '';
+    },
+
+    // ---------- music ----------
+    async loadMusic() {
+      this.loading.music = true;
+      try { this.music = await this.api('/api/ws/music?days=' + this.musicDays); }
+      catch (e) { this.toast('No se pudo cargar la música: ' + e.message, true); }
+      finally { this.loading.music = false; }
+      if (this.music?.overview && !this.musicResults) this.searchMusic();
+    },
+    musicStats() {
+      const o = this.music.overview, h = this.music.history?.artist, n = v => (v ?? 0).toLocaleString('es-MX');
+      const period = this.musicDays === 365 ? 'último año' : 'últimos ' + this.musicDays + ' días';
+      return [
+        { label: 'Pistas', value: n(o.tracks), hint: n(o.albums) + ' álbumes · ' + n(o.artists) + ' artistas' },
+        { label: 'Horas', value: n(o.hours), hint: o.size_gb + ' GB' },
+        { label: 'Sin pérdida', value: (o.lossless_pct ?? 0) + '%', hint: Object.entries(o.formats || {}).slice(0, 3).map(([f, c]) => f + ' ' + n(c)).join(' · ') },
+        { label: 'Reproducciones', value: n(h?.plays), hint: (h ? Math.round((h.minutes || 0) / 60) + ' h · ' : '') + period },
+      ];
+    },
+    musicTop() { const h = this.music?.history?.[this.musicBy]; return (h && h['top_' + this.musicBy]) || []; },
+    musicMax(list) { return Math.max(1, ...list.map(r => r.plays || 0)); },
+    musicSeries() {
+      // Every day of the period (zeros included) so the time axis is honest; weeks beyond 90 days.
+      const counts = Object.fromEntries((this.music?.per_day?.days || []).map(d => [d.name, d]));
+      const end = new Date(this.todayIso() + 'T12:00:00'), out = [];
+      for (let i = this.musicDays - 1; i >= 0; i--) {
+        const day = new Date(end.getTime() - i * 86400000).toISOString().slice(0, 10);
+        out.push({ key: day, label: this.shortDate(day), plays: counts[day]?.plays || 0, min: counts[day]?.min || 0 });
+      }
+      if (this.musicDays <= 90) return out;
+      const weeks = [];
+      for (let i = 0; i < out.length; i += 7) {
+        const chunk = out.slice(i, i + 7);
+        weeks.push({ key: chunk[0].key, label: chunk[0].label, plays: chunk.reduce((a, d) => a + d.plays, 0), min: chunk.reduce((a, d) => a + d.min, 0) });
+      }
+      return weeks;
+    },
+    musicLibRows() {
+      const o = this.music?.overview || {};
+      const source = this.musicLib === 'genres' ? o.top_genres : this.musicLib === 'decades' ? o.decades : o.formats;
+      const rows = Object.entries(source || {}).map(([name, value]) => ({ name, value }));
+      if (this.musicLib === 'genres') rows.splice(10);
+      const max = Math.max(1, ...rows.map(r => r.value));
+      return rows.map(r => ({ ...r, max }));
+    },
+    musicLine(r, group) {
+      const pl = (n, one, many) => n + ' ' + (n === 1 ? one : many);
+      if (group === 'artist') return [pl(r.albums, 'álbum', 'álbumes'), pl(r.tracks, 'pista', 'pistas'), r.years, r.genre].filter(Boolean).join(' · ');
+      if (group === 'album') return [r.artist, r.year, pl(r.tracks, 'pista', 'pistas'), r.dur, r.fmt].filter(Boolean).join(' · ');
+      return [r.artist, r.album, r.year, r.dur, r.fmt].filter(Boolean).join(' · ');
+    },
+    searchMusicBy(filter) { this.musicFilter = filter; this.musicQuery = ''; this.searchMusic(true); },
+    async searchMusic(keepFilter = false) {
+      if (!keepFilter) this.musicFilter = {};
+      const p = new URLSearchParams({ group: this.musicGroup, sort: this.musicSort, limit: 40 });
+      if (this.musicQuery.trim()) p.set('q', this.musicQuery.trim());
+      if (this.musicFilter.genre) p.set('genre', this.musicFilter.genre);
+      if (this.musicUnplayed) p.set('played', 'false');
+      try { this.musicResults = await this.api('/api/ws/music/search?' + p); }
+      catch (e) { this.toast('La búsqueda falló: ' + e.message, true); }
+    },
+    async openMusic(artist, album) {
+      const p = new URLSearchParams();
+      if (artist) p.set('artist', artist);
+      if (album) p.set('album', album);
+      this.musicDetail = { loading: true };
+      try { this.musicDetail = await this.api('/api/ws/music/detail?' + p); }
+      catch (e) { this.musicDetail = null; this.toast(e.message, true); }
+    },
+    async exportMusic() {
+      this.musicBusy = true;
+      try {
+        const r = await this.api('/api/ws/music/obsidian', { method: 'POST' });
+        this.toast(`Obsidian actualizado: ${r.written} notas escritas, ${r.unchanged} sin cambios`);
+        await this.loadMusic();
+      } catch (e) { this.toast('No se pudo actualizar Obsidian: ' + e.message, true); }
+      finally { this.musicBusy = false; }
+    },
+    obsidianUrl(file) {
+      return 'obsidian://open?vault=' + encodeURIComponent(this.music?.obsidian?.vault || '') + '&file=' + encodeURIComponent(file || '');
     },
 
     // ---------- today ----------

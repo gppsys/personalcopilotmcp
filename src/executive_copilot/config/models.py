@@ -404,6 +404,32 @@ class GitHubDocsConfig(BaseModel):
     )
 
 
+class MusicConfig(BaseModel):
+    """Local music library: file tags indexed read-only, plays read from Swinsian.
+
+    Files are never written, moved or renamed; the Docker mounts are read-only too.
+    Swinsian keeps only a play count and last-played date per track, so the
+    listening history is built by comparing its counts on every sync.
+    """
+
+    enabled: bool = Field(default=False, description="Index the library and expose the music tools")
+    library_paths: list[str] = Field(default_factory=list, description="Folders with music files (read recursively)")
+    extensions: list[str] = Field(
+        default_factory=lambda: ["mp3", "flac", "m4a", "mp4", "aac", "aiff", "aif", "ogg", "opus", "wav", "wma", "wv", "ape", "alac"],
+        description="File extensions read as music",
+    )
+    swinsian_db: str | None = Field(default=None, description="Swinsian Library.sqlite (play counts, ratings, playlists)")
+    index_file: str = Field(default="music_index.db", description="Local SQLite index (gitignored)")
+    obsidian_folder: str | None = Field(
+        default="Música", description="Vault folder for the library notes (null = no notes)"
+    )
+    obsidian_day: int = Field(
+        default=29, ge=1, le=31, description="Day of the month the notes are rewritten (missed days catch up)"
+    )
+    artist_min_tracks: int = Field(default=10, ge=1, description="Artists with at least this many tracks get a note")
+    use_ai: bool = Field(default=True, description="A short AI comment in each monthly listening note")
+
+
 class SecurityWatchItem(BaseModel):
     """One product of the stack to watch (runtime, server, database, framework)."""
 
@@ -579,6 +605,7 @@ class AppConfig(BaseSettings):
     email_calendar: EmailCalendarConfig = Field(default_factory=EmailCalendarConfig)
     security: SecurityConfig = Field(default_factory=SecurityConfig)
     ops: OpsConfig = Field(default_factory=OpsConfig)
+    music: MusicConfig = Field(default_factory=MusicConfig)
 
     @model_validator(mode="before")
     @classmethod

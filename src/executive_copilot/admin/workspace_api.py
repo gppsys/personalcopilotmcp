@@ -462,6 +462,110 @@ def create_workspace_router(config_dir: Path, credential_manager: CredentialMana
             headers={"Content-Disposition": f'attachment; filename="{filename}"'},
         )
 
+    # --- music --------------------------------------------------------------
+
+    def music_index() -> Any:
+        from executive_copilot.services.music_index import MusicIndexError, build_music_index
+
+        try:
+            return build_music_index(ws().config)
+        except MusicIndexError as e:
+            raise bad_request(e) from e
+
+    @router.get("/music")
+    async def music_overview(days: int = 30) -> dict[str, Any]:
+        """Library summary, listening of the last N days and the Obsidian notes' schedule (local reads only)."""
+        import asyncio
+
+        from executive_copilot.automation.run_log import get_run_log
+        from executive_copilot.services.music_index import MusicIndexError, build_music_index
+        from executive_copilot.services.music_notes import build_music_notes
+
+        config = ws().config
+        if not config.music.enabled:
+            return {"enabled": False}
+        days = max(1, min(days, 3660))
+
+        def read() -> dict[str, Any]:
+            result: dict[str, Any] = {"enabled": True, "days": days}
+            try:
+                index = build_music_index(config)
+                result["overview"] = index.overview()
+            except MusicIndexError as e:
+                result["error"] = str(e)
+                return result
+            try:
+                result["history"] = {
+                    by: index.history(days=days, by=by, limit=12) for by in ("artist", "album", "track", "genre")
+                }
+                result["per_day"] = index.history(days=days, by="day")
+            except MusicIndexError as e:
+                result["history_error"] = str(e)
+            try:
+                from pathlib import Path
+
+                result["obsidian"] = {
+                    **build_music_notes(config).status(), "vault": Path(config.obsidian.vault_path or "").name
+                }
+            except MusicIndexError as e:
+                result["obsidian"] = {"error": str(e)}
+            return result
+
+        result = await asyncio.to_thread(read)
+        runs = get_run_log().recent("music_sync", limit=1)
+        result["last_sync"] = runs[0] if runs else None
+        return result
+
+    @router.get("/music/search")
+    async def music_search(
+        q: str | None = None, genre: str | None = None, group: str = "album", sort: str = "relevance",
+        lossless: bool | None = None, played: bool | None = None, added_days: int | None = None, limit: int = 40,
+    ) -> dict[str, Any]:
+        import asyncio
+
+        index = music_index()
+        return await asyncio.to_thread(
+            index.search, q, None, None, genre, None, None, lossless, None, played, None, added_days, sort, group, limit
+        )
+
+    @router.get("/music/detail")
+    async def music_detail(artist: str | None = None, album: str | None = None) -> dict[str, Any]:
+        import asyncio
+
+        from executive_copilot.services.music_index import MusicIndexError
+
+        index = music_index()
+        try:
+            result: dict[str, Any] = await asyncio.to_thread(index.detail, artist, album)
+        except MusicIndexError as e:
+            raise bad_request(e) from e
+        return result
+
+    @router.post("/music/obsidian")
+    async def music_obsidian() -> dict[str, Any]:
+        """Write the music notes in Obsidian now; recorded in the job run log like a scheduled run."""
+        from datetime import datetime
+
+        from executive_copilot.automation.jobs import JobResult, JobStatus
+        from executive_copilot.automation.run_log import get_run_log
+        from executive_copilot.services.music_index import MusicIndexError
+        from executive_copilot.services.music_notes import build_music_notes
+
+        service = ws()
+        started_at = datetime.utcnow()
+        try:
+            notes = build_music_notes(service.config, service.ai_service() if service.config.music.use_ai else None)
+            stats = await notes.export(force=True)
+        except MusicIndexError as e:
+            raise bad_request(e) from e
+        completed_at = datetime.utcnow()
+        get_run_log().record(JobResult(
+            job_name="music_obsidian", status=JobStatus.COMPLETED, started_at=started_at, completed_at=completed_at,
+            duration_seconds=(completed_at - started_at).total_seconds(), items_processed=stats["written"],
+            details=stats,
+        ))
+        return {**stats, "status": notes.status()}
+
     # --- security ---------------------------------------------------------
 
     def security(ai: bool = False) -> SecurityScanService:

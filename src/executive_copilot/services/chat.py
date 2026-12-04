@@ -77,6 +77,8 @@ Obsidian (reuniones, personas, proyectos) y revisar correos que requieren algo e
 También ves la operación de producción (vista Operación: disponibilidad, errores 5xx,
 latencia, incidentes, cobertura de monitoreo, despliegues) con get_operations, y los
 errores de la aplicación en Sentry con search_sentry_issues y get_sentry_issue.
+Si tiene biblioteca musical, consúltala con get_music, search_music, get_music_detail y
+get_listening_history (sus archivos y lo que escucha en Swinsian).
 Úsalas antes de responder sobre su información; no inventes datos. Al hablar de
 operación di de cuándo es la lectura (read_from_aws_at) y no inventes causas: los
 cambios o issues de Sentry cercanos a un incidente son pistas, no pruebas.
@@ -195,6 +197,39 @@ TOOLS: list[dict[str, Any]] = [
         },
         ["note", "action", "section", "find", "text", "title"],
     ),
+    _fn("get_music", "Resumen de la biblioteca musical local del usuario (archivos y lo que escucha).", {}),
+    _fn(
+        "search_music",
+        "Busca en sus archivos de música por palabras y filtros. group: track|album|artist; "
+        "sort: relevance|plays|recent|added|year|newest|random.",
+        {
+            "query": NULLABLE_STR,
+            "genre": NULLABLE_STR,
+            "year_from": {"type": ["integer", "null"]},
+            "year_to": {"type": ["integer", "null"]},
+            "played": {"type": ["boolean", "null"], "description": "true escuchadas, false nunca, null todas"},
+            "group": {"type": "string", "enum": ["track", "album", "artist"]},
+            "sort": {"type": "string", "enum": ["relevance", "plays", "recent", "added", "year", "newest", "random"]},
+        },
+        ["query", "genre", "year_from", "year_to", "played", "group", "sort"],
+    ),
+    _fn(
+        "get_music_detail",
+        "Lista de pistas de un álbum, o los álbumes de un artista, de su biblioteca.",
+        {"artist": NULLABLE_STR, "album": NULLABLE_STR},
+        ["artist", "album"],
+    ),
+    _fn(
+        "get_listening_history",
+        "Qué música escuchó en un periodo (Swinsian): totales, top y artistas nuevos.",
+        {
+            "days": {"type": ["integer", "null"], "description": "Últimos N días o null"},
+            "from_date": NULLABLE_STR,
+            "to_date": NULLABLE_STR,
+            "by": {"type": "string", "enum": ["artist", "album", "track", "genre", "day"]},
+        },
+        ["days", "from_date", "to_date", "by"],
+    ),
     _fn(
         "propose_create_task",
         "Propone crear una tarea en Asana (el usuario confirma).",
@@ -271,7 +306,12 @@ STEP_LABELS = {
     "get_operations": "Revisé la operación de producción",
     "search_sentry_issues": "Busqué errores en Sentry",
     "get_sentry_issue": "Revisé un issue de Sentry",
+    "get_music": "Revisé tu biblioteca musical",
+    "search_music": "Busqué en tu música",
+    "get_music_detail": "Revisé un artista o álbum",
+    "get_listening_history": "Revisé lo que escuchaste",
 }
+MUSIC_TOOLS = {"get_music", "search_music", "get_music_detail", "get_listening_history"}
 
 
 class WorkspaceChat:
@@ -325,7 +365,7 @@ class WorkspaceChat:
                 model=model,
                 instructions=self._instructions(),
                 input=conversation,
-                tools=TOOLS,
+                tools=self._tools(),
                 store=False,
                 **options,
             )
@@ -378,8 +418,16 @@ class WorkspaceChat:
         text = json.dumps(result, ensure_ascii=False, default=str)
         return text[:MAX_TOOL_OUTPUT]
 
+    def _tools(self) -> list[dict[str, Any]]:
+        """Tool list; music tools only when the library is configured (they cost tokens on every turn)."""
+        if getattr(getattr(self.ws.config, "music", None), "enabled", False):
+            return TOOLS
+        return [t for t in TOOLS if t["name"] not in MUSIC_TOOLS]
+
     async def _read(self, name: str, args: dict[str, Any]) -> Any:
         ws = self.ws
+        if name in MUSIC_TOOLS:
+            return await self._music(name, args)
         if name == "get_overview":
             return await ws.overview()
         if name == "get_events":
@@ -431,3 +479,24 @@ class WorkspaceChat:
                 if service.db_manager is not None:
                     await service.db_manager.close()
         raise ValueError(f"Unknown tool {name}")
+
+    async def _music(self, name: str, args: dict[str, Any]) -> Any:
+        import asyncio
+
+        from executive_copilot.services.music_index import build_music_index
+
+        index = build_music_index(self.ws.config)
+        if name == "get_music":
+            return await asyncio.to_thread(index.overview)
+        if name == "get_music_detail":
+            return await asyncio.to_thread(index.detail, args.get("artist"), args.get("album"))
+        if name == "get_listening_history":
+            return await asyncio.to_thread(
+                index.history, args.get("days") or 30, args.get("from_date"), args.get("to_date"),
+                args.get("by") or "artist", 15,
+            )
+        return await asyncio.to_thread(
+            index.search, args.get("query"), None, None, args.get("genre"), args.get("year_from"),
+            args.get("year_to"), None, None, args.get("played"), None, None,
+            args.get("sort") or "relevance", args.get("group") or "track", 15,
+        )
