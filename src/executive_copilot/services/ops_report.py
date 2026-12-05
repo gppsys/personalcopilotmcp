@@ -492,7 +492,8 @@ def build_report(view: dict[str, Any], tz: tzinfo, fetched_at: str, thresholds: 
             ("Issues nuevos", _num(sentry["new_issues"]), "primera vez en el periodo", LEVEL_COLOR["warn"]),
             ("Issues regresados", _num(sentry.get("regressed", 0)), "volvieron tras resolverse", LEVEL_COLOR["warn"]),
             ("Errores por 10 000 sol.", "–" if rate is None else f"{rate:.2f}".replace(".", ","),
-             f"{_num(sentry['events'])} errores en el periodo", LEVEL_COLOR["bad"]),
+             f"{_num(sentry['events'])} errores · aceptable ≤ {(sentry.get('reference') or {}).get('acceptable', 10):g}",
+             LEVEL_COLOR["bad"]),
         ]
         tile_w3 = int((content_w - 3 * gap) / 4)
         for i, (label, value, hint, color) in enumerate(sentry_tiles):

@@ -383,6 +383,12 @@ class SentryConfig(BaseModel):
     rate_warn_factor: float = Field(default=2.0, gt=1, description="Last 24 h error rate this many times its usual: warn")
     rate_bad_factor: float = Field(default=5.0, gt=1, description="Last 24 h error rate this many times its usual: bad")
     min_errors: int = Field(default=10, ge=0, description="Fewer errors than this in 24 h never raise the rate alarm")
+    good_per_10k: float = Field(
+        default=1.0, ge=0, description="Errors per 10k requests at or under this are good (99.99 % of requests clean)"
+    )
+    acceptable_per_10k: float = Field(
+        default=10.0, ge=0, description="Errors per 10k requests over this are too many (99.9 % SLO error budget)"
+    )
 
 
 class GitHubDocsConfig(BaseModel):

@@ -1475,7 +1475,7 @@
                             </ul>
                             <div class="mono text-[11px] text-slate-400 text-right shrink-0">
                               <span class="block" x-text="opsRate(opsV().sentry.health.rate_24h) + ' errores / 10k sol.'"></span>
-                              <span class="block text-slate-500" x-text="'habitual ' + opsRate(opsV().sentry.health.usual_rate)"></span>
+                              <span class="block text-slate-500" x-text="'habitual ' + opsRate(opsV().sentry.health.usual_rate) + ' · ' + opsRateLabel(opsV().sentry.health.rate_24h)"></span>
                             </div>
                           </div>
                         </template>
@@ -1485,7 +1485,7 @@
                           <template x-for="k in opsSentryKpis()" :key="k.label">
                             <div class="px-4 py-3">
                               <div class="text-[11px] text-slate-400" x-text="k.label"></div>
-                              <div class="mono text-xl" :class="k.alert ? 'text-amber-300' : 'text-white'" x-text="k.value"></div>
+                              <div class="mono text-xl" :class="k.tone || (k.alert ? 'text-amber-300' : 'text-white')" x-text="k.value"></div>
                               <div class="text-[11px] text-slate-500" x-text="k.hint"></div>
                             </div>
                           </template>
@@ -1508,7 +1508,7 @@
                             </span>
                           </a>
                         </template>
-                        <div class="px-4 py-2 text-[11px] text-slate-500">Solo issues de error (sin avisos ni de rendimiento). Eventos y usuarios de cada issue cuentan toda la ventana de la lectura.</div>
+                        <div class="px-4 py-2 text-[11px] text-slate-500">Errores por 10k solicitudes: <span x-text="'bueno ≤ ' + opsRateRef().good + ', aceptable ≤ ' + opsRateRef().acceptable"></span> (el presupuesto de error de un SLO de 99,9 %; no hay una media de la industria publicada). Solo issues de error (sin avisos ni de rendimiento). Eventos y usuarios de cada issue cuentan toda la ventana de la lectura.</div>
                       </div>
                     </template>
 
@@ -2954,6 +2954,9 @@ function workspace() {
     },
     opsInt(n) { return new Intl.NumberFormat('es-MX').format(n ?? 0); },
     opsRate(n) { return n == null ? '–' : new Intl.NumberFormat('es-MX', { maximumFractionDigits: 2, minimumFractionDigits: n && n < 10 ? 2 : 0 }).format(n); },
+    opsRateRef() { const r = this.opsV().sentry?.reference || {}; return { good: r.good ?? 1, acceptable: r.acceptable ?? 10 }; },
+    opsRateTone(n) { if (n == null) return ''; const r = this.opsRateRef(); return n <= r.good ? 'text-emerald-300' : n <= r.acceptable ? 'text-white' : 'text-amber-300'; },
+    opsRateLabel(n) { if (n == null) return 'sin tráfico'; const r = this.opsRateRef(); return n <= r.good ? 'bueno' : n <= r.acceptable ? 'aceptable' : 'alto'; },
     opsSentryReadable() { const s = this.opsV().sentry; return s.issues_readable ?? !s.warning; },
     opsSentryKpis() {
       const s = this.opsV().sentry, readable = this.opsSentryReadable();
@@ -2962,7 +2965,8 @@ function workspace() {
         { label: 'Issues de error activos', value: n(s.unresolved), hint: 'sin resolver, vistos en ' + this.opsV().label },
         { label: 'Issues nuevos', value: n(s.new_issues), hint: 'primera vez en el periodo', alert: readable && s.new_issues > 0 },
         { label: 'Issues regresados', value: n(s.regressed), hint: 'volvieron tras resolverse', alert: readable && s.regressed > 0 },
-        { label: 'Errores por 10k solicitudes', value: this.opsRate(s.rate_per_10k), hint: this.opsInt(s.events) + ' errores en el periodo' },
+        { label: 'Errores por 10k solicitudes', value: this.opsRate(s.rate_per_10k), tone: this.opsRateTone(s.rate_per_10k),
+          hint: this.opsInt(s.events) + ' errores · ' + this.opsRateLabel(s.rate_per_10k) },
       ];
     },
     opsCompact(n) { return new Intl.NumberFormat('es-MX', { notation: 'compact', maximumFractionDigits: 1 }).format(n ?? 0); },

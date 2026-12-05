@@ -184,6 +184,7 @@ class SentryService:
             "projects": slugs,
             "environments": envs,
             "levels": levels,
+            "reference": {"good": self.settings.good_per_10k, "acceptable": self.settings.acceptable_per_10k},
             **({} if filtered else {"volume_unfiltered": True}),
             "url": url,
             "events": sum(hourly),
@@ -248,6 +249,9 @@ def sentry_health(
         warn.append(f"Tasa de errores {factor}× la habitual")
     elif usual == 0 and enough:
         warn.append(f"{errors} errores cuando lo habitual es ninguno")
+    acceptable = settings.acceptable_per_10k
+    if rate is not None and enough and rate > acceptable:
+        warn.append(f"{rate} errores por 10k solicitudes: más de lo aceptable ({acceptable:g}, SLO 99,9 %)")
     if serious:
         bad.append(f"{len(serious)} issue(s) fatales o no manejados nuevos o regresados")
     if tied:
@@ -269,10 +273,20 @@ def sentry_health(
         "rate_24h": rate,
         "usual_rate": usual,
         "factor": factor,
+        "rating": rate_rating(rate, settings),
         "new_24h": len(new),
         "regressed_24h": len(regressed),
         "serious_24h": [f"{i['short_id']} {i['title'][:80]}" for i in serious[:5]],
     }
+
+
+def rate_rating(rate: float | None, settings: Any) -> str | None:
+    """good / acceptable / high against the configured references (None without traffic)."""
+    if rate is None:
+        return None
+    if rate <= settings.good_per_10k:
+        return "good"
+    return "acceptable" if rate <= settings.acceptable_per_10k else "high"
 
 
 def per_10k(errors: int, requests: int) -> float | None:

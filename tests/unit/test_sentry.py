@@ -165,6 +165,7 @@ async def test_service_reading_counts_only_production_error_issues(api: dict[str
     assert reading["hourly"] == [2, 4, 0, 0] and reading["events"] == 6 and "volume_unfiltered" not in reading
     assert reading["unresolved"] == 17 and reading["new_issues"] == 1 and reading["regressed"] == 17
     assert reading["issues"][0]["substatus"] == "new" and reading["issues_readable"]
+    assert reading["reference"] == {"good": 1.0, "acceptable": 10.0}
     assert "project=1" in reading["url"] and "environment=production" in reading["url"]
     issue_calls = [r for r in api["seen"] if r.url.path.endswith("/issues/")]
     assert all("issue.category:error level:[error,fatal]" in r.url.params["query"] for r in issue_calls)
@@ -240,3 +241,10 @@ def test_health_is_bad_on_a_fivefold_rate_an_unhandled_new_issue_or_a_5xx_incide
 def test_health_without_issue_access_says_so() -> None:
     health = sentry_health(_hours([24, 24]), [], {"issues_readable": False})
     assert health["level"] == "warn" and "Sin acceso a issues" in health["reasons"][0]
+
+
+def test_health_rates_the_error_rate_against_the_slo_references() -> None:
+    assert sentry_health(_hours([24, 24, 24]), [], {})["rating"] == "acceptable"  # 10 per 10k
+    assert sentry_health(_hours([2, 2, 2]), [], {})["rating"] == "good"
+    high = sentry_health(_hours([30, 30, 30]), [], {})  # 12.5 per 10k, steady: only over the reference
+    assert high["rating"] == "high" and high["level"] == "warn" and "más de lo aceptable" in high["reasons"][0]

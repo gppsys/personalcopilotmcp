@@ -279,10 +279,13 @@ def digest(view: dict[str, Any], tz: tzinfo) -> dict[str, Any]:
                 "reasons": health.get("reasons"),
                 "errors_per_10k_requests": health.get("rate_24h"),
                 "usual_errors_per_10k": health.get("usual_rate"),
+                **({"rating": health["rating"]} if health.get("rating") else {}),
                 **({"serious": health["serious_24h"]} if health.get("serious_24h") else {}),
             }} if health else {}),
             "error_events": sentry["events"],
             "errors_per_10k_requests": sentry.get("rate_per_10k"),
+            **({"errors_per_10k_reference": f"good <= {ref['good']:g}, acceptable <= {ref['acceptable']:g} (99.9% SLO)"}
+               if (ref := sentry.get("reference")) else {}),
             **({} if sentry.get("issues_readable", True) else {"issues_unreadable": True}),
             "active_error_issues": sentry["unresolved"],
             "new_issues": sentry["new_issues"],
