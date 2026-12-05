@@ -335,7 +335,11 @@ def highlights(view: dict[str, Any], tz: tzinfo) -> list[str]:
         out.append(f"{s['down_minutes']} minutos sin ningún host sano detrás del balanceador.")
     sentry = view.get("sentry")
     if sentry:
-        line = f"Sentry: {_num(sentry['events'])} eventos de error y {sentry['new_issues']} issues nuevos"
+        line = f"Sentry: {_num(sentry['unresolved'])} issues de error activos, {sentry['new_issues']} nuevos"
+        if sentry.get("regressed"):
+            line += f", {sentry['regressed']} regresados"
+        if sentry.get("rate_per_10k") is not None:
+            line += f"; {sentry['rate_per_10k']} errores por cada 10 000 solicitudes"
         if sentry["issues"]:
             top_issue = sentry["issues"][0]
             line += f"; el más frecuente es {top_issue['short_id']} ({_num(top_issue['events'])} eventos)"
@@ -437,7 +441,7 @@ def build_report(view: dict[str, Any], tz: tzinfo, fetched_at: str, thresholds: 
     _chart(slide, MARGIN, Inches(1.6), width, H - Inches(2.35), f"Latencia p95 {grain} (ms)", XL_CHART_TYPE.LINE, labels,
            [("p95", [r["p95"] for r in rows], ACCENT)])
     if sentry:
-        _chart(slide, MARGIN + half + Inches(0.4), Inches(1.6), half, H - Inches(2.35), f"Eventos de error en Sentry {grain}",
+        _chart(slide, MARGIN + half + Inches(0.4), Inches(1.6), half, H - Inches(2.35), f"Errores en Sentry {grain}",
                XL_CHART_TYPE.COLUMN_CLUSTERED, labels, [("Eventos", [r["sentry"] for r in rows], LEVEL_COLOR["bad"])])
 
     # 5. Incidents
@@ -479,14 +483,18 @@ def build_report(view: dict[str, Any], tz: tzinfo, fetched_at: str, thresholds: 
     if sentry:
         slide = deck.slide(
             "Errores de la aplicación (Sentry)",
-            f"Proyectos: {', '.join(sentry['projects'])}" + (f" · entorno {sentry['environment']}" if sentry.get("environment") else ""),
+            f"Proyectos: {', '.join(sentry['projects'])}"
+            + (f" · entornos {', '.join(sentry['environments'])}" if sentry.get("environments") else ""),
         )
+        rate = sentry.get("rate_per_10k")
         sentry_tiles = [
-            ("Eventos de error", _num(sentry["events"]), "en el periodo", LEVEL_COLOR["bad"]),
-            ("Issues sin resolver", _num(sentry["unresolved"]), "vistos en la lectura", ACCENT),
+            ("Issues de error activos", _num(sentry["unresolved"]), "sin resolver, vistos en el periodo", ACCENT),
             ("Issues nuevos", _num(sentry["new_issues"]), "primera vez en el periodo", LEVEL_COLOR["warn"]),
+            ("Issues regresados", _num(sentry.get("regressed", 0)), "volvieron tras resolverse", LEVEL_COLOR["warn"]),
+            ("Errores por 10 000 sol.", "–" if rate is None else f"{rate:.2f}".replace(".", ","),
+             f"{_num(sentry['events'])} errores en el periodo", LEVEL_COLOR["bad"]),
         ]
-        tile_w3 = int((content_w - 2 * gap) / 3)
+        tile_w3 = int((content_w - 3 * gap) / 4)
         for i, (label, value, hint, color) in enumerate(sentry_tiles):
             _kpi(slide, MARGIN + i * (tile_w3 + gap), Inches(1.55), tile_w3, Inches(1.45), label, value, hint, color)
         issues = sentry["issues"][:8]

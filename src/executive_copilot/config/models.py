@@ -377,6 +377,12 @@ class SentryConfig(BaseModel):
     account: str = Field(default="default", description="Credential account holding the auth token")
     environment: str | None = Field(default=None, description="Only this environment (e.g. production); null = all")
     top_issues: int = Field(default=15, ge=1, le=50, description="Issues kept per service in the Operación reading")
+    levels: list[str] = Field(
+        default_factory=lambda: ["error", "fatal"], description="Levels counted as errors in Operación (warnings are not)"
+    )
+    rate_warn_factor: float = Field(default=2.0, gt=1, description="Last 24 h error rate this many times its usual: warn")
+    rate_bad_factor: float = Field(default=5.0, gt=1, description="Last 24 h error rate this many times its usual: bad")
+    min_errors: int = Field(default=10, ge=0, description="Fewer errors than this in 24 h never raise the rate alarm")
 
 
 class GitHubDocsConfig(BaseModel):
@@ -500,6 +506,9 @@ class OpsServiceConfig(BaseModel):
     repo: str | None = Field(default=None, description="GitHub repository, owner/name")
     deploy_workflow: str | None = Field(default=None, description="Workflow file that deploys to production")
     sentry_projects: list[str] = Field(default_factory=list, description="Sentry project slugs of this service")
+    sentry_environments: list[str] = Field(
+        default_factory=list, description="Sentry environments of production (empty: sentry.environment, or all)"
+    )
 
 
 class OpsConfig(BaseModel):

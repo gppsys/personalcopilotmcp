@@ -1460,24 +1460,46 @@
                       <div class="panel overflow-hidden">
                         <div class="px-4 py-3 border-b border-slate-800/70 flex flex-wrap items-center gap-x-3 gap-y-1">
                           <h3 class="text-sm font-semibold text-white">Errores de la aplicación · Sentry</h3>
-                          <span class="mono text-[11px] text-slate-500" x-text="opsV().sentry.projects.join(', ') + (opsV().sentry.environment ? ' · ' + opsV().sentry.environment : '')"></span>
+                          <span class="mono text-[11px] text-slate-500" x-text="opsV().sentry.projects.join(', ') + ((opsV().sentry.environments || []).length ? ' · ' + opsV().sentry.environments.join(', ') : ' · todos los entornos')"></span>
                           <a :href="opsV().sentry.url" target="_blank" rel="noopener" class="ml-auto mono text-[11px] px-2 py-1 rounded-md border border-slate-700/60 text-slate-300 hover:text-white">Abrir en Sentry</a>
                         </div>
-                        <div class="grid grid-cols-3 divide-x divide-slate-800/70 border-b border-slate-800/70">
-                          <template x-for="k in [{ label: 'Eventos de error', value: opsV().sentry.events, hint: 'en ' + opsV().label }, { label: 'Issues sin resolver', value: opsV().sentry.unresolved, hint: 'con actividad en la lectura' }, { label: 'Issues nuevos', value: opsV().sentry.new_issues, hint: 'primera vez en el periodo' }]" :key="k.label">
+                        <template x-if="opsV().sentry.health">
+                          <div class="px-4 py-3 border-b border-slate-800/70 flex flex-wrap items-start gap-x-4 gap-y-2">
+                            <div class="flex items-center gap-2 shrink-0">
+                              <span class="w-2.5 h-2.5 rounded-full" :class="{ ok: 'bg-emerald-400', warn: 'bg-amber-400', bad: 'bg-rose-500' }[opsV().sentry.health.level] || 'bg-slate-500'"></span>
+                              <span class="text-sm font-semibold" :class="{ ok: 'text-emerald-300', warn: 'text-amber-300', bad: 'text-rose-300' }[opsV().sentry.health.level] || 'text-slate-300'" x-text="{ ok: 'Todo en orden', warn: 'Atención', bad: 'Problema' }[opsV().sentry.health.level] || 'Sin datos'"></span>
+                              <span class="mono text-[11px] text-slate-500">últimas 24 h de la lectura</span>
+                            </div>
+                            <ul class="min-w-0 flex-1 text-[12px] text-slate-300 space-y-0.5">
+                              <template x-for="r in opsV().sentry.health.reasons" :key="r"><li x-text="r"></li></template>
+                            </ul>
+                            <div class="mono text-[11px] text-slate-400 text-right shrink-0">
+                              <span class="block" x-text="opsRate(opsV().sentry.health.rate_24h) + ' errores / 10k sol.'"></span>
+                              <span class="block text-slate-500" x-text="'habitual ' + opsRate(opsV().sentry.health.usual_rate)"></span>
+                            </div>
+                          </div>
+                        </template>
+                        <div x-show="!opsSentryReadable()" class="px-4 py-2 border-b border-slate-800/70 text-[12px] text-amber-200 bg-amber-500/10">El token de Sentry no puede leer issues: solo se ve el volumen. Crea uno con el permiso «Issue &amp; Event: Read» y guárdalo en Cuentas.</div>
+                        <div x-show="opsV().sentry.volume_unfiltered" class="px-4 py-2 border-b border-slate-800/70 text-[12px] text-amber-200 bg-amber-500/10">El volumen incluye todos los entornos y niveles: el token no puede consultar Discover para filtrarlo.</div>
+                        <div class="grid grid-cols-2 md:grid-cols-4 divide-x divide-slate-800/70 border-b border-slate-800/70">
+                          <template x-for="k in opsSentryKpis()" :key="k.label">
                             <div class="px-4 py-3">
                               <div class="text-[11px] text-slate-400" x-text="k.label"></div>
-                              <div class="mono text-xl text-white" x-text="opsInt(k.value)"></div>
+                              <div class="mono text-xl" :class="k.alert ? 'text-amber-300' : 'text-white'" x-text="k.value"></div>
                               <div class="text-[11px] text-slate-500" x-text="k.hint"></div>
                             </div>
                           </template>
                         </div>
-                        <div x-show="!opsV().sentry.issues.length" class="p-6 text-sm text-slate-500 text-center">Ningún issue sin resolver con actividad en este periodo.</div>
+                        <div x-show="!opsV().sentry.issues.length" class="p-6 text-sm text-slate-500 text-center" x-text="!opsSentryReadable() ? 'Sin acceso a los issues.' : 'Ningún issue de error activo en este periodo.'"></div>
                         <template x-for="x in opsV().sentry.issues" :key="x.id">
                           <a :href="x.url" target="_blank" rel="noopener" class="flex items-baseline gap-3 px-4 py-2 border-b border-slate-800/50 last:border-0 hover:bg-slate-800/30">
                             <span class="mono text-[10px] px-1.5 py-0.5 rounded shrink-0" :class="x.level === 'fatal' || x.level === 'error' ? 'bg-rose-500/20 text-rose-200' : 'bg-amber-500/20 text-amber-200'" x-text="x.short_id"></span>
                             <span class="min-w-0 flex-1">
-                              <span class="block text-sm text-slate-200 truncate" x-text="x.title"></span>
+                              <span class="flex items-baseline gap-1.5 min-w-0">
+                                <span x-show="x.substatus" class="mono text-[10px] px-1 rounded shrink-0" :class="x.substatus === 'new' ? 'bg-sky-500/20 text-sky-200' : 'bg-amber-500/20 text-amber-200'" x-text="{ new: 'nuevo', regressed: 'regresado', escalating: 'escalando' }[x.substatus]"></span>
+                                <span x-show="x.unhandled" class="mono text-[10px] px-1 rounded shrink-0 bg-rose-500/20 text-rose-200">no manejado</span>
+                                <span class="block text-sm text-slate-200 truncate" x-text="x.title"></span>
+                              </span>
                               <span class="block mono text-[11px] text-slate-500 truncate" x-text="x.culprit"></span>
                             </span>
                             <span class="mono text-[11px] text-slate-400 shrink-0 text-right">
@@ -1486,7 +1508,7 @@
                             </span>
                           </a>
                         </template>
-                        <div class="px-4 py-2 text-[11px] text-slate-500">Eventos y usuarios de cada issue cuentan toda la ventana de la lectura.</div>
+                        <div class="px-4 py-2 text-[11px] text-slate-500">Solo issues de error (sin avisos ni de rendimiento). Eventos y usuarios de cada issue cuentan toda la ventana de la lectura.</div>
                       </div>
                     </template>
 
@@ -2051,7 +2073,7 @@ function workspace() {
       { id: 'requests', title: 'Peticiones por hora', legend: [], fmt: n => new Intl.NumberFormat('es-MX').format(n) },
       { id: 'errors', title: 'Errores 5xx por hora', legend: [{ label: 'aplicación', color: '#6366f1' }, { label: 'balanceador', color: '#0891b2' }], fmt: n => new Intl.NumberFormat('es-MX').format(n) },
       { id: 'latency', title: 'Latencia', legend: [{ label: 'p95', color: '#6366f1' }, { label: 'p99', color: '#0891b2' }], fmt: n => n < 1000 ? Math.round(n) + ' ms' : (n / 1000).toFixed(1) + ' s' },
-      { id: 'sentry', title: 'Eventos de error en Sentry por hora', legend: [], fmt: n => new Intl.NumberFormat('es-MX').format(n) },
+      { id: 'sentry', title: 'Errores en Sentry por hora', legend: [], fmt: n => new Intl.NumberFormat('es-MX').format(n) },
     ],
     opsExporting: false,
     status: null, checks: {}, statusTick: 0, STATUS_EVERY: 30, statusTimer: null, nowTs: Date.now(), eventFilter: 'all',
@@ -2916,8 +2938,12 @@ function workspace() {
       if (s.sentry) {
         const seen = x => (!x.last_seen || new Date(x.last_seen).getTime() >= t0) && (!x.first_seen || new Date(x.first_seen).getTime() < t1);
         const fresh = (s.sentry.new || []).filter(x => x.first_seen && new Date(x.first_seen).getTime() >= t0 && new Date(x.first_seen).getTime() < t1);
-        sentry = { ...s.sentry, events: sum(H, h => h.sentry_events || 0), issues: s.sentry.issues.filter(seen),
-          new_issues: full ? s.sentry.new_issues : fresh.length };
+        const events = sum(H, h => h.sentry_events || 0), requests = sum(H, h => h.requests || 0);
+        const regressed = (s.sentry.regressed_issues || []).filter(seen);
+        sentry = { ...s.sentry, events, issues: s.sentry.issues.filter(seen),
+          rate_per_10k: requests ? events * 10000 / requests : null,
+          new_issues: full ? s.sentry.new_issues : fresh.length,
+          regressed: full ? (s.sentry.regressed ?? 0) : regressed.length };
       }
       const value = { hours: H, days, incidents, changes, dependencies, summary, full, sentry,
         merged: changes.filter(c => c.kind === 'pr').length, deploys: changes.filter(c => c.kind === 'deploy').length,
@@ -2927,6 +2953,18 @@ function workspace() {
       return value;
     },
     opsInt(n) { return new Intl.NumberFormat('es-MX').format(n ?? 0); },
+    opsRate(n) { return n == null ? '–' : new Intl.NumberFormat('es-MX', { maximumFractionDigits: 2, minimumFractionDigits: n && n < 10 ? 2 : 0 }).format(n); },
+    opsSentryReadable() { const s = this.opsV().sentry; return s.issues_readable ?? !s.warning; },
+    opsSentryKpis() {
+      const s = this.opsV().sentry, readable = this.opsSentryReadable();
+      const n = v => readable ? this.opsInt(v) : '–';
+      return [
+        { label: 'Issues de error activos', value: n(s.unresolved), hint: 'sin resolver, vistos en ' + this.opsV().label },
+        { label: 'Issues nuevos', value: n(s.new_issues), hint: 'primera vez en el periodo', alert: readable && s.new_issues > 0 },
+        { label: 'Issues regresados', value: n(s.regressed), hint: 'volvieron tras resolverse', alert: readable && s.regressed > 0 },
+        { label: 'Errores por 10k solicitudes', value: this.opsRate(s.rate_per_10k), hint: this.opsInt(s.events) + ' errores en el periodo' },
+      ];
+    },
     opsCompact(n) { return new Intl.NumberFormat('es-MX', { notation: 'compact', maximumFractionDigits: 1 }).format(n ?? 0); },
     opsMs(ms) { return ms == null ? '–' : ms < 1000 ? Math.round(ms) + ' ms' : (ms / 1000).toFixed(1) + ' s'; },
     opsVal(v, unit) { return v == null ? '–' : (Math.abs(v) >= 100 ? Math.round(v) : Math.round(v * 10) / 10) + (unit ? ' ' + unit : ''); },

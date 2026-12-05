@@ -315,7 +315,9 @@ async def test_github_merged_pulls_and_deploys(monkeypatch: pytest.MonkeyPatch) 
 
 
 class FakeSentry:
-    async def service_reading(self, slugs: list[str], start: datetime, end: datetime) -> dict[str, Any]:
+    async def service_reading(
+        self, slugs: list[str], start: datetime, end: datetime, environments: list[str] | None = None
+    ) -> dict[str, Any]:
         hourly = [0] * 48
         hourly[5] = 30
         issue = {"id": "1", "short_id": "API-1", "title": "Boom", "culprit": "x", "level": "error", "events": 30,
@@ -347,6 +349,7 @@ async def test_sentry_errors_are_spread_over_hours_and_attached_to_incidents(
     incident = api["incidents"][0]  # the 5xx hour (hour 5)
     assert incident["sentry_events"] == 30
     assert [i["short_id"] for i in incident["sentry_issues"]] == ["API-1"]
+    assert api["sentry"]["health"]["level"] == "ok"  # the last 24 h are clean
 
 
 @pytest.mark.asyncio
@@ -362,6 +365,8 @@ async def test_digest_recomputes_a_range_without_calling_aws(tmp_path: Path, mon
     assert last_day["summary"]["incidents"] == 0 and last_day["summary"]["p95_is_approximate"]
     assert last_day["summary"]["previous_period"]["errors"] == 400  # the day before had the incident
     assert last_day["sentry"]["error_events"] == 0 and last_day["sentry"]["new_issues"] == 0
+    assert last_day["sentry"]["errors_per_10k_requests"] == 0 and last_day["sentry"]["health_last_24h"]["level"] == "ok"
+    assert full["sentry"]["errors_per_10k_requests"] == 6.25  # 30 errors per 48 000 requests
     assert FakeAws.calls == []
 
     with pytest.raises(ValueError, match="Unknown service"):

@@ -11,6 +11,7 @@ from datetime import date, datetime, timedelta, tzinfo
 from typing import Any
 
 from executive_copilot.services.ops import build_days
+from executive_copilot.services.sentry import per_10k
 
 MAX_INCIDENTS = 10
 MAX_CHANGES_PER_INCIDENT = 3
@@ -106,9 +107,12 @@ def range_view(
                 not first or datetime.fromisoformat(first) < end
             )
 
+        events = sum(int(h.get("sentry_events") or 0) for h in rows)
         sentry = {
             **sentry,
-            "events": sum(int(h.get("sentry_events") or 0) for h in rows),
+            "events": events,
+            "rate_per_10k": per_10k(events, sum(int(h.get("requests") or 0) for h in rows)),
+            "regressed_issues": [i for i in sentry.get("regressed_issues", []) if seen_in_range(i)],
             "issues": [i for i in sentry.get("issues", []) if seen_in_range(i)],
             "new": [
                 i for i in sentry.get("new", [])
@@ -117,6 +121,7 @@ def range_view(
         }
         if not full:
             sentry["new_issues"] = len(sentry["new"])
+            sentry["regressed"] = len(sentry["regressed_issues"])
     dependencies = []
     for dep in service.get("dependencies", []):
         metrics = []
@@ -265,14 +270,28 @@ def digest(view: dict[str, Any], tz: tzinfo) -> dict[str, Any]:
         }
     sentry = view.get("sentry")
     if sentry:
+        health = sentry.get("health") or {}
         out["sentry"] = {
             "projects": sentry["projects"],
+            **({"environments": sentry["environments"]} if sentry.get("environments") else {}),
+            **({"health_last_24h": {
+                "level": health.get("level"),
+                "reasons": health.get("reasons"),
+                "errors_per_10k_requests": health.get("rate_24h"),
+                "usual_errors_per_10k": health.get("usual_rate"),
+                **({"serious": health["serious_24h"]} if health.get("serious_24h") else {}),
+            }} if health else {}),
             "error_events": sentry["events"],
-            "unresolved_issues_in_window": sentry["unresolved"],
+            "errors_per_10k_requests": sentry.get("rate_per_10k"),
+            **({} if sentry.get("issues_readable", True) else {"issues_unreadable": True}),
+            "active_error_issues": sentry["unresolved"],
             "new_issues": sentry["new_issues"],
+            "regressed_issues": sentry.get("regressed", 0),
             "top_issues": [
                 f"{i['short_id']} {i['title'][:90]} · {i['events']} events · {i['users']} users"
-                f" · last {_local(i['last_seen'], tz) if i.get('last_seen') else '?'}"
+                + (f" · {i['substatus']}" if i.get("substatus") else "")
+                + (" · unhandled" if i.get("unhandled") else "")
+                + f" · last {_local(i['last_seen'], tz) if i.get('last_seen') else '?'}"
                 for i in sentry["issues"][:8]
             ],
             "url": sentry["url"],

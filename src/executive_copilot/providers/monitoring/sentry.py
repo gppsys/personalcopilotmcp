@@ -165,7 +165,7 @@ class SentryProvider:
         end: datetime | None = None,
         sort: str = "freq",
         limit: int = 25,
-        environment: str | None = None,
+        environment: str | list[str] | None = None,
     ) -> tuple[list[SentryIssue], int | None]:
         """Issues matching a Sentry search, and the total count of matches (X-Hits) when known."""
         params: list[tuple[str, Any]] = [("query", query), ("sort", sort), ("limit", max(1, min(limit, 100)))]
@@ -174,8 +174,7 @@ class SentryProvider:
             params += [("start", _iso(start)), ("end", _iso(end))]
         elif stats_period:
             params.append(("statsPeriod", stats_period))
-        if environment:
-            params.append(("environment", environment))
+        params += [("environment", env) for env in _envs(environment)]
         data, headers = await self._get(f"/organizations/{self._org()}/issues/", params)
         hits = headers.get("X-Hits")
         return [self._issue(i) for i in data], int(hits) if hits and hits.isdigit() else None
@@ -201,13 +200,27 @@ class SentryProvider:
     # --- volume -----------------------------------------------------------------
 
     async def error_counts(
-        self, project_ids: list[str], start: datetime, end: datetime, interval: str = "1h"
-    ) -> list[tuple[datetime, int]]:
-        """Error events received per interval (accepted by Sentry, i.e. what the issues count).
+        self,
+        project_ids: list[str],
+        start: datetime,
+        end: datetime,
+        interval: str = "1h",
+        environments: list[str] | None = None,
+        query: str | None = None,
+    ) -> tuple[list[tuple[datetime, int]], bool]:
+        """Error events received per interval, and whether the environment/query filter applied.
 
-        Uses the usage stats endpoint; falls back to Discover's events-stats when the
-        token lacks the scope for it.
+        With a filter (environments or query) Discover's events-stats is used, since the
+        usage stats endpoint cannot filter; without one, or when the token cannot read
+        Discover, the usage stats (all accepted error events) are the fallback.
         """
+        if environments or query:
+            try:
+                return await self._events_stats(project_ids, start, end, interval, environments, query), True
+            except SentryError as e:
+                if e.status not in (400, 403, 404):
+                    raise
+                logger.info("Sentry events-stats unavailable, using unfiltered stats_v2", status=e.status)
         params: list[tuple[str, Any]] = [
             ("field", "sum(quantity)"), ("groupBy", "outcome"), ("category", "error"),
             ("interval", interval), ("start", _iso(start)), ("end", _iso(end)),
@@ -220,16 +233,29 @@ class SentryProvider:
                 (g for g in data.get("groups") or [] if (g.get("by") or {}).get("outcome") == "accepted"), None
             )
             values = (accepted or {}).get("series", {}).get("sum(quantity)") or [0] * len(intervals)
-            return [(t, int(v or 0)) for t, v in zip(intervals, values, strict=False) if t is not None]
+            counts = [(t, int(v or 0)) for t, v in zip(intervals, values, strict=False) if t is not None]
+            return counts, not (environments or query)
         except SentryError as e:
-            if e.status not in (400, 403, 404):
+            if e.status not in (400, 403, 404) or environments or query:
                 raise
             logger.info("Sentry stats_v2 unavailable, using events-stats", status=e.status)
-        params = [
-            ("yAxis", "count()"), ("interval", interval), ("query", "event.type:error"),
+        return await self._events_stats(project_ids, start, end, interval, None, None), True
+
+    async def _events_stats(
+        self,
+        project_ids: list[str],
+        start: datetime,
+        end: datetime,
+        interval: str,
+        environments: list[str] | None,
+        query: str | None,
+    ) -> list[tuple[datetime, int]]:
+        params: list[tuple[str, Any]] = [
+            ("yAxis", "count()"), ("interval", interval), ("query", f"event.type:error {query or ''}".strip()),
             ("dataset", "errors"), ("start", _iso(start)), ("end", _iso(end)),
         ]
         params += [("project", pid) for pid in project_ids]
+        params += [("environment", env) for env in environments or []]
         data, _ = await self._get(f"/organizations/{self._org()}/events-stats/", params)
         out = []
         for ts, values in data.get("data") or []:
@@ -312,6 +338,12 @@ def _raise(response: httpx.Response) -> None:
     elif status == 403:
         hint = "El token de Sentry no tiene permiso: necesita org:read, project:read y event:read"
     raise SentryError(f"Sentry {status}: {detail or response.reason_phrase}", status=status, hint=hint)
+
+
+def _envs(environment: str | list[str] | None) -> list[str]:
+    if not environment:
+        return []
+    return [environment] if isinstance(environment, str) else list(environment)
 
 
 def _next_cursor(headers: httpx.Headers) -> str | None:

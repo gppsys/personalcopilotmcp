@@ -128,29 +128,42 @@ class SentryService:
 
     # --- Operación ----------------------------------------------------------------
 
-    async def service_reading(self, slugs: list[str], start: datetime, end: datetime) -> dict[str, Any]:
+    async def service_reading(
+        self, slugs: list[str], start: datetime, end: datetime, environments: list[str] | None = None
+    ) -> dict[str, Any]:
         """Errors of one production service over the Operación window.
 
-        Hourly error events (aligned to the window's hours), the top unresolved issues
-        seen in the window, and how many issues appeared for the first time in it.
+        Only error issues (no performance issues) of the configured levels and production
+        environments count: the unresolved ones seen in the window, those first seen in
+        it, and those that regressed. Hourly error events (aligned to the window's hours)
+        stay as the volume behind the error rate.
         """
         provider = await self.provider()
         ids = await self.project_ids(slugs)
-        env = self.settings.environment
-        counts = await provider.error_counts(ids, start, end)
+        envs = environments or ([self.settings.environment] if self.settings.environment else [])
+        levels = [lvl for lvl in self.settings.levels if lvl]
+        level_query = f"level:[{','.join(levels)}]" if levels else ""
+        counts, filtered = await provider.error_counts(ids, start, end, environments=envs, query=level_query)
+        scope = f"issue.category:error {level_query}".strip()
         warning = None
         top: list[SentryIssue] = []
         new: list[SentryIssue] = []
+        regressed: list[SentryIssue] = []
         unresolved: int | None = None
         new_total: int | None = None
+        regressed_total: int | None = None
         try:
             top, unresolved = await provider.list_issues(
-                ids, "is:unresolved", start=start, end=end, sort="freq", limit=self.settings.top_issues,
-                environment=env,
+                ids, f"is:unresolved {scope}", start=start, end=end, sort="freq", limit=self.settings.top_issues,
+                environment=envs,
             )
             since = start.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%S")
             new, new_total = await provider.list_issues(
-                ids, f"firstSeen:>={since}", start=start, end=end, sort="new", limit=50, environment=env
+                ids, f"firstSeen:>={since} {scope}", start=start, end=end, sort="new", limit=50, environment=envs
+            )
+            regressed, regressed_total = await provider.list_issues(
+                ids, f"is:unresolved is:regressed {scope}", start=start, end=end, sort="date", limit=20,
+                environment=envs,
             )
         except SentryError as e:
             if e.status != 403:
@@ -164,19 +177,107 @@ class SentryService:
             if 0 <= i < count:
                 hourly[i] += value
         projects = ",".join(ids)
+        url = f"{self.settings.base_url.rstrip('/')}/organizations/{provider.organization}/issues/?project={projects}"
+        url += "".join(f"&environment={env}" for env in envs)
         return {
             "organization": provider.organization,
             "projects": slugs,
-            **({"environment": env} if env else {}),
-            "url": f"{self.settings.base_url.rstrip('/')}/organizations/{provider.organization}/issues/?project={projects}",
+            "environments": envs,
+            "levels": levels,
+            **({} if filtered else {"volume_unfiltered": True}),
+            "url": url,
             "events": sum(hourly),
             "hourly": hourly,
+            "issues_readable": warning is None,
             "unresolved": unresolved if unresolved is not None else len(top),
             "new_issues": new_total if new_total is not None else len(new),
+            "regressed": regressed_total if regressed_total is not None else len(regressed),
             "issues": [issue_row(i) for i in top],
             "new": [issue_row(i) for i in new[:20]],
+            "regressed_issues": [issue_row(i) for i in regressed[:10]],
             **({"warning": warning} if warning else {}),
         }
+
+
+def sentry_health(
+    hours: list[dict[str, Any]],
+    incidents: list[dict[str, Any]],
+    sentry: dict[str, Any],
+    settings: Any = None,
+) -> dict[str, Any]:
+    """Traffic light of the application's errors over the last 24 h of the reading.
+
+    The error rate (errors per 10 000 requests of the load balancer) is compared with
+    the median daily rate of up to 7 days before; new, regressed, fatal or unhandled
+    issues and a bad 5xx incident with Sentry errors also raise it.
+    """
+    if settings is None:
+        from executive_copilot.config.models import SentryConfig
+
+        settings = SentryConfig()
+    last, before = hours[-24:], hours[:-24][-24 * 7 :]
+    if not last:
+        return {"level": "unknown", "reasons": ["Sin horas en la lectura"]}
+    t0 = datetime.fromisoformat(last[0]["t"])
+    errors = sum(int(h.get("sentry_events") or 0) for h in last)
+    requests = sum(int(h.get("requests") or 0) for h in last)
+    rate = per_10k(errors, requests)
+    daily: list[float] = []
+    for i in range(len(before) - 24, -1, -24):
+        day = before[i : i + 24]
+        req = sum(int(h.get("requests") or 0) for h in day)
+        if req:
+            daily.append(sum(int(h.get("sentry_events") or 0) for h in day) * 10_000 / req)
+    usual = round(sorted(daily)[len(daily) // 2], 2) if daily else None
+    factor = round(rate / usual, 1) if rate is not None and usual else None
+
+    def recent(issue: dict[str, Any], key: str) -> bool:
+        return bool(issue.get(key)) and datetime.fromisoformat(issue[key]) >= t0
+
+    new = [i for i in sentry.get("new", []) if recent(i, "first_seen")]
+    regressed = [i for i in sentry.get("regressed_issues", []) if recent(i, "last_seen")]
+    serious = [i for i in new + regressed if i.get("level") == "fatal" or i.get("unhandled")]
+    tied = [i for i in incidents if i["level"] == "bad" and i.get("sentry_events") and datetime.fromisoformat(i["end"]) > t0]
+
+    bad: list[str] = []
+    warn: list[str] = []
+    enough = errors >= settings.min_errors
+    if factor is not None and enough and factor >= settings.rate_bad_factor:
+        bad.append(f"Tasa de errores {factor}× la habitual")
+    elif factor is not None and enough and factor >= settings.rate_warn_factor:
+        warn.append(f"Tasa de errores {factor}× la habitual")
+    elif usual == 0 and enough:
+        warn.append(f"{errors} errores cuando lo habitual es ninguno")
+    if serious:
+        bad.append(f"{len(serious)} issue(s) fatales o no manejados nuevos o regresados")
+    if tied:
+        bad.append("Errores de Sentry durante un incidente de 5xx")
+    if new:
+        warn.append(f"{len(new)} issue(s) nuevo(s)")
+    if regressed:
+        warn.append(f"{len(regressed)} issue(s) regresado(s)")
+    readable = sentry.get("issues_readable", True)
+    if not readable:
+        warn.append("Sin acceso a issues: solo se mide la tasa")
+    level = "bad" if bad else "warn" if warn else "ok"
+    return {
+        "level": level,
+        "reasons": bad + warn or ["Tasa de errores habitual, sin issues nuevos ni regresados"],
+        "since": t0.isoformat(),
+        "errors_24h": errors,
+        "requests_24h": requests,
+        "rate_24h": rate,
+        "usual_rate": usual,
+        "factor": factor,
+        "new_24h": len(new),
+        "regressed_24h": len(regressed),
+        "serious_24h": [f"{i['short_id']} {i['title'][:80]}" for i in serious[:5]],
+    }
+
+
+def per_10k(errors: int, requests: int) -> float | None:
+    """Errors per 10 000 requests, rounded to 2 decimals (None without traffic)."""
+    return round(errors * 10_000 / requests, 2) if requests else None
 
 
 def issue_row(i: SentryIssue) -> dict[str, Any]:
@@ -195,6 +296,8 @@ def issue_row(i: SentryIssue) -> dict[str, Any]:
     }
     if i.unhandled:
         row["unhandled"] = True
+    if i.substatus in ("new", "regressed", "escalating"):
+        row["substatus"] = i.substatus
     return row
 
 

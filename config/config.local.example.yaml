@@ -69,6 +69,7 @@ ops:
       repo: my-org/my-api                   # optional (merged PRs and deploys)
       deploy_workflow: deploy_prod.yml      # optional
       sentry_projects: [my-api]             # optional (Sentry project slugs; needs sentry.enabled)
+      sentry_environments: [production]     # optional (only these environments count; empty = all)
 
 # Application errors from Sentry (MCP tools, workspace chat and the Operación view).
 # Token in Cuentas (kind "sentry"): org token or user token with org:read, project:read, event:read.

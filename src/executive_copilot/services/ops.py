@@ -36,7 +36,7 @@ from executive_copilot.providers.cloud.aws import (
     MetricQuery,
 )
 from executive_copilot.providers.code.github import GitHubProvider
-from executive_copilot.services.sentry import SentryService, issues_near
+from executive_copilot.services.sentry import SentryService, issues_near, sentry_health
 
 logger = get_logger(__name__)
 
@@ -656,6 +656,7 @@ class OpsService:
         sentry = await self._sentry(service, start, end, errors)
         if sentry is not None:
             attach_sentry(hours, incidents, sentry)
+            sentry["health"] = sentry_health(hours, incidents, sentry, getattr(self.sentry, "settings", None))
 
         resource_ids = {lb["dimension"], *instance_ids, *cache_nodes, *(tg["dimension"] for tg in lb["target_groups"])}
         if service.database:
@@ -775,7 +776,8 @@ class OpsService:
         if self.sentry is None or not slugs:
             return None
         try:
-            reading = await self.sentry.service_reading(slugs, start, end)
+            envs = getattr(service, "sentry_environments", None) or None
+            reading = await self.sentry.service_reading(slugs, start, end, envs)
             if reading.get("warning"):
                 errors.append({"source": f"Sentry ({', '.join(slugs)})", "error": reading["warning"]})
             return reading
