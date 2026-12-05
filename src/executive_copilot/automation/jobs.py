@@ -778,6 +778,41 @@ class MusicSyncJob(Job):
         )
 
 
+class MusicProfilesJob(Job):
+    """Composer and artist context from Wikidata/Wikipedia (resumable, cached), plus reflection connections."""
+
+    async def execute(self) -> JobResult:
+        from executive_copilot.services.music_index import MusicIndexError
+        from executive_copilot.services.music_profiles import sync_profiles
+
+        started_at = datetime.utcnow()
+        config = self._container.config
+        if not config.music.enabled or not config.music.profiles:
+            return JobResult(job_name=self.name, status=JobStatus.SKIPPED, started_at=started_at,
+                             details={"reason": "music or music.profiles is off"})
+        ai_service = None
+        if config.music.use_ai:
+            try:
+                ai_service = self._container.ai
+            except Exception as e:
+                self._logger.warning("AI unavailable, no reflection connections", error=str(e))
+        try:
+            stats = await sync_profiles(
+                config, ai_service, int(self._settings.get("budget", 400)), float(self._settings.get("seconds", 1500))
+            )
+        except MusicIndexError as e:
+            return JobResult(job_name=self.name, status=JobStatus.FAILED, started_at=started_at, error_message=str(e))
+        done = stats.get("resolved", 0) + stats.get("not_found", 0)
+        if stats.get("error") and not done:
+            return JobResult(job_name=self.name, status=JobStatus.FAILED, started_at=started_at,
+                             error_message=stats["error"], details=stats)
+        if stats.get("errors") and not done:
+            return JobResult(job_name=self.name, status=JobStatus.FAILED, started_at=started_at,
+                             error_message="Every lookup failed (Wikidata/Wikipedia unreachable?)", details=stats)
+        return JobResult(job_name=self.name, status=JobStatus.COMPLETED, started_at=started_at,
+                         items_processed=done, details=stats)
+
+
 class MusicObsidianJob(Job):
     """Monthly library notes in Obsidian; checks often, writes only when the month's export is owed."""
 
@@ -830,4 +865,5 @@ JOB_TYPES: dict[str, type[Job]] = {
     "obsidian_backup": ObsidianBackupJob,
     "music_sync": MusicSyncJob,
     "music_obsidian": MusicObsidianJob,
+    "music_profiles": MusicProfilesJob,
 }

@@ -23,6 +23,8 @@ from typing import TYPE_CHECKING, Any
 
 from executive_copilot.logging import get_logger
 from executive_copilot.services.knowledge.locking import coordinated_write
+from executive_copilot.services.music_context_notes import CINE_NOTE, ContextNotes
+from executive_copilot.services.music_glossary import ERAS, is_soundtrack_genre
 from executive_copilot.services.music_index import (
     MusicIndex,
     MusicIndexError,
@@ -30,6 +32,8 @@ from executive_copilot.services.music_index import (
     fmt_quality,
     norm,
 )
+from executive_copilot.services.music_profiles import classical_catalog, profile_for
+from executive_copilot.services.music_reflections import scan_reflections
 from executive_copilot.services.vault_index import FORBIDDEN_NAME_CHARS, render_note
 
 if TYPE_CHECKING:
@@ -148,6 +152,10 @@ class MusicNotes:
         min_tracks: int = 10,
         ai_service: Any = None,
         coordination_dir: Path | None = None,
+        profiles: bool = False,
+        composer_min_tracks: int = 3,
+        reflection_folders: list[str] | None = None,
+        reflection_exclude: list[str] | None = None,
     ) -> None:
         self.index = index
         self.vault = vault
@@ -156,6 +164,10 @@ class MusicNotes:
         self.min_tracks = min_tracks
         self.ai = ai_service
         self.coordination_dir = coordination_dir
+        self.profiles = profiles
+        self.composer_min_tracks = composer_min_tracks
+        self.reflection_folders = reflection_folders or []
+        self.reflection_exclude = reflection_exclude or []
 
     # --- state ---
 
@@ -189,20 +201,28 @@ class MusicNotes:
         with self.index.connect() as conn:
             self.index.ready(conn)
 
-        stats: dict[str, Any] = {"written": 0, "unchanged": 0, "artists": 0, "months": []}
+        stats: dict[str, Any] = {"written": 0, "unchanged": 0, "artists": 0, "composers": 0, "periods": 0, "months": []}
         artists = self._artists()
         links = {a["key"]: f"[[{self.folder}/Artistas/{a['file']}|{a['name']}]]" for a in artists}
+        context = self._context()
 
         for artist in artists:
-            changed = self._write(f"Artistas/{artist['file']}", *self._artist_note(artist))
+            changed = self._write(f"Artistas/{artist['file']}", *self._artist_note(artist, context))
             stats["written" if changed else "unchanged"] += 1
         stats["artists"] = len(artists)
+
+        for path, note in self._context_notes(context):
+            stats["written" if self._write(path, *note) else "unchanged"] += 1
+            if path.startswith("Compositores/"):
+                stats["composers"] += 1
+            elif path.startswith("Épocas/"):
+                stats["periods"] += 1
 
         for month in await self._months(today, links):
             stats["months"].append(month["month"])
             stats["written" if self._write(month["path"], month["frontmatter"], month["body"]) else "unchanged"] += 1
 
-        changed = self._write("Biblioteca", *self._library_note(artists, links, today))
+        changed = self._write("Biblioteca", *self._library_note(artists, links, today, context))
         stats["written" if changed else "unchanged"] += 1
 
         self.index.set_meta(EXPORTED_KEY, today.isoformat())
@@ -222,6 +242,39 @@ class MusicNotes:
         tmp.write_text(text, encoding="utf-8")
         tmp.replace(path)
         return True
+
+    # --- context (composers, periods, film music) ---
+
+    def _context(self) -> ContextNotes | None:
+        """Reference + cached Wikipedia facts + the user's reflections; None when profiles are off."""
+        if not self.profiles:
+            return None
+        catalog = classical_catalog(self.index, self.composer_min_tracks)
+        reflections = (
+            scan_reflections(self.vault, self.reflection_folders, self.reflection_exclude, skip=self.folder)
+            if self.reflection_folders else []
+        )
+        with self.index.connect() as conn:
+            connections = {r["qid"]: r["text"] for r in conn.execute("SELECT qid, text FROM connections")}
+        return ContextNotes(
+            self.folder, catalog, reflections, connections,
+            profile_lookup=lambda name: profile_for(self.index, name),
+            file_name=note_name,
+        )
+
+    def _context_notes(self, context: ContextNotes | None) -> list[tuple[str, tuple[dict[str, Any], str]]]:
+        if context is None:
+            return []
+        notes: list[tuple[str, tuple[dict[str, Any], str]]] = [
+            (f"Compositores/{note_name(entry['name'])}", context.composer_note(entry)) for entry in context.catalog
+        ]
+        present = {c["period"] for c in context.catalog}
+        notes += [(f"Épocas/{ERAS[key]['name']}", context.era_note(key)) for key in ERAS if key in present]
+        with self.index.connect() as conn:
+            screen = [t for t in conn.execute("SELECT * FROM tracks").fetchall() if is_soundtrack_genre(t["genre"])]
+        if screen:
+            notes.append((f"Géneros/{CINE_NOTE}", context.cine_note(screen)))
+        return notes
 
     # --- data ---
 
@@ -268,7 +321,9 @@ class MusicNotes:
             })
         return sorted(artists, key=lambda a: norm(a["name"]))
 
-    def _artist_note(self, artist: dict[str, Any]) -> tuple[dict[str, Any], str]:
+    def _artist_note(
+        self, artist: dict[str, Any], context: ContextNotes | None = None
+    ) -> tuple[dict[str, Any], str]:
         tracks = artist["tracks"]
         last = max((t["last_played"] or 0) for t in tracks) or None
         lines = [
@@ -299,6 +354,8 @@ class MusicNotes:
         if played:
             lines += ["", "## Más escuchadas", ""]
             lines += [f"- {t['title']} ({t['album'] or 'sin álbum'}) · {t['plays']}" for t in played]
+        if context is not None:
+            lines += context.artist_context(artist)
         lines += ["", f"[[{self.folder}/Biblioteca|Biblioteca musical]]"]
         frontmatter = {"tags": ["musica", "artista"], "artista": artist["name"], "generos": artist["genres"]}
         return frontmatter, "\n".join(lines)
@@ -418,7 +475,7 @@ class MusicNotes:
         return text or None
 
     def _library_note(
-        self, artists: list[dict[str, Any]], links: dict[str, str], today: date
+        self, artists: list[dict[str, Any]], links: dict[str, str], today: date, context: ContextNotes | None = None
     ) -> tuple[dict[str, Any], str]:
         overview = self.index.overview()
         # "New" covers the whole cycle (previous due day on), so re-running within a cycle keeps the list.
@@ -484,6 +541,17 @@ class MusicNotes:
         lines += ["", "## Décadas", "", "| Década | Pistas |", "|---|---|"]
         lines += [f"| {d} | {num(n)} |" for d, n in overview.get("decades", {}).items()]
 
+        if context is not None and context.catalog:
+            lines += ["", "## Música clásica por periodo", "", "| Periodo | Compositores | Pistas | Con más pistas |", "|---|---|---|---|"]
+            for key, era in ERAS.items():
+                members = sorted((c for c in context.catalog if c["period"] == key), key=lambda c: -len(c["tracks"]))
+                if members:
+                    top = ", ".join(context.composer_link(m) for m in members[:3])
+                    lines.append(
+                        f"| {context.era_link(key)} | {len(members)} | {sum(len(m['tracks']) for m in members)} | {top} |"
+                    )
+            lines += ["", f"Contexto de la música de pantalla: [[{self.folder}/Géneros/{CINE_NOTE}|{CINE_NOTE}]]."]
+
         if overview.get("playlists"):
             lines += ["", "## Playlists", ""]
             lines += [f"- {name} · {n} pistas" for name, n in overview["playlists"].items()]
@@ -521,4 +589,8 @@ def build_music_notes(config: Any, ai_service: Any = None) -> MusicNotes:
         min_tracks=music.artist_min_tracks,
         ai_service=ai_service if music.use_ai else None,
         coordination_dir=knowledge.state_dir if knowledge is not None and knowledge.enabled else None,
+        profiles=music.profiles,
+        composer_min_tracks=music.composer_min_tracks,
+        reflection_folders=music.reflection_folders,
+        reflection_exclude=music.reflection_exclude,
     )

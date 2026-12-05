@@ -1009,6 +1009,16 @@
                         <span x-show="musicDetail.plays" x-text="musicDetail.plays + ' reproducciones'"></span>
                         <span x-show="musicDetail.last_played" x-text="'última ' + shortDate(musicDetail.last_played)"></span>
                       </div>
+                      <template x-if="musicDetail.context">
+                        <div class="mb-3 rounded-lg bg-slate-50 dark:bg-slate-800/60 p-3 text-xs text-slate-600 dark:text-slate-300 space-y-1">
+                          <div class="font-medium" x-text="[musicDetail.context.about, musicDetail.context.years, musicDetail.context.country].filter(Boolean).join(' · ')"></div>
+                          <div x-show="musicDetail.context.match" class="text-amber-600 dark:text-amber-400" x-text="'⚠ ' + musicDetail.context.match"></div>
+                          <div x-show="musicDetail.context.summary" x-text="musicDetail.context.summary"></div>
+                          <div x-show="musicDetail.context.period_approx" x-text="'Periodo aproximado: ' + musicDetail.context.period_approx"></div>
+                          <div x-show="(musicDetail.context.forms_in_library || []).length" x-text="'Formas en tu biblioteca: ' + (musicDetail.context.forms_in_library || []).join(' · ')"></div>
+                          <a x-show="musicDetail.context.source" :href="musicDetail.context.source" target="_blank" rel="noopener" class="text-sky-600 dark:text-sky-400 hover:underline">Wikipedia</a>
+                        </div>
+                      </template>
                       <div class="divide-y divide-slate-100 dark:divide-slate-800">
                         <template x-for="a in musicDetail.albums" :key="a.artist + a.album">
                           <button @click="openMusic(a.artist, a.album)" class="w-full text-left flex items-center gap-3 py-2 hover:bg-slate-50 dark:hover:bg-slate-800/60 rounded-lg px-2">

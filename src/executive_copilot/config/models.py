@@ -428,6 +428,22 @@ class MusicConfig(BaseModel):
     )
     artist_min_tracks: int = Field(default=10, ge=1, description="Artists with at least this many tracks get a note")
     use_ai: bool = Field(default=True, description="A short AI comment in each monthly listening note")
+    profiles: bool = Field(
+        default=True, description="Look composers and artists up on Wikidata/Wikipedia (one name per request, cached)"
+    )
+    contact: str | None = Field(
+        default=None,
+        description="E-mail or URL added to the User-Agent of Wikidata/Wikipedia requests, as Wikimedia's policy asks (optional)",
+    )
+    profile_language: str = Field(default="es", description="Language of the Wikipedia summaries (falls back to English)")
+    composer_min_tracks: int = Field(default=3, ge=1, description="Classical composers with this many tracks get a note")
+    reflection_folders: list[str] = Field(
+        default_factory=list,
+        description="Vault folders with the user's reflections: their notes are linked from composers and periods",
+    )
+    reflection_exclude: list[str] = Field(
+        default_factory=list, description="Vault-relative glob patterns never read as reflections (assessments, forms…)"
+    )
 
 
 class SecurityWatchItem(BaseModel):

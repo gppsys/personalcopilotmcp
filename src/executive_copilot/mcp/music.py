@@ -95,8 +95,11 @@ def register_music_tools(mcp: FastMCP, config: Any, credentials: Any) -> None:
 
         With album (and optionally artist): tracks, durations, plays, label,
         quality and folder. With only artist: albums by year, genres, total
-        plays, most played tracks and when they first appear in the history.
-        If several albums match, returns candidates to pick from.
+        plays, most played tracks and when they first appear in the history,
+        plus a "context" block when the artist or composer has a cached profile:
+        who they were (Wikipedia/Wikidata), approximate period and its traits,
+        forms and catalogue numbers found in the titles. Also matches the
+        composer tag. If several albums match, returns candidates to pick from.
 
         Args:
             artist: Artist name (partial, accent-insensitive)

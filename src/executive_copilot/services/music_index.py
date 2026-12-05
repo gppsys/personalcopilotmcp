@@ -58,6 +58,15 @@ CREATE TABLE IF NOT EXISTS plays (
 CREATE INDEX IF NOT EXISTS plays_at ON plays(played_at);
 CREATE TABLE IF NOT EXISTS playlists (name TEXT, position INTEGER, path TEXT);
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT);
+CREATE TABLE IF NOT EXISTS profiles (
+    qid TEXT PRIMARY KEY, key TEXT, name TEXT, description TEXT, kind TEXT, is_composer INTEGER,
+    born INTEGER, died INTEGER, countries TEXT, instruments TEXT, movements TEXT,
+    summary TEXT, summary_lang TEXT, url TEXT, fetched_at REAL
+);
+CREATE INDEX IF NOT EXISTS profiles_key ON profiles(key);
+CREATE TABLE IF NOT EXISTS profile_names (name_key TEXT PRIMARY KEY, qid TEXT, confidence TEXT, checked_at REAL);
+CREATE TABLE IF NOT EXISTS wikidata_labels (qid TEXT PRIMARY KEY, label TEXT);
+CREATE TABLE IF NOT EXISTS connections (qid TEXT PRIMARY KEY, fingerprint TEXT, text TEXT, created_at REAL);
 """
 
 TRACK_FIELDS = (
@@ -495,6 +504,7 @@ class MusicIndex:
             history_since = self._meta(conn, "history_since")
             synced = self._meta(conn, "files_synced_at")
             n = total["n"]
+            classical = self._classical_by_period()
             return _compact({
                 "tracks": n,
                 "albums": total["albums"],
@@ -509,6 +519,7 @@ class MusicIndex:
                 "most_played_artists": {r["artist"]: r["p"] for r in most_played},
                 "recently_added_albums": [f"{r['a']} — {r['album']} ({_day(r['t'])})" for r in recent_albums],
                 "recently_played": [self._track(r) for r in recent_tracks],
+                "classical_by_period": classical,
                 "playlists": {r[0]: r[1] for r in playlists},
                 "plays_total": total["plays"],
                 "tracks_played": total["played"],
@@ -516,6 +527,29 @@ class MusicIndex:
                 "history_since": _day(float(history_since)) if history_since else None,
                 "indexed_at": datetime.fromtimestamp(float(synced)).isoformat(timespec="minutes") if synced else None,
             })
+
+    def _classical_by_period(self) -> dict[str, Any] | None:
+        """Classical composers by period (approximate), once their profiles have been looked up."""
+        from executive_copilot.services.music_profiles import classical_catalog, period_summary
+
+        try:
+            return period_summary(classical_catalog(self)) or None
+        except sqlite3.Error:
+            return None
+
+    def _context(self, *names: str | None) -> dict[str, Any] | None:
+        """Cached facts (Wikipedia/Wikidata), period and forms for the first name that has a profile."""
+        from executive_copilot.services.music_profiles import context_for
+
+        for name in names:
+            if name:
+                try:
+                    found = context_for(self, name)
+                except sqlite3.Error:
+                    return None
+                if found:
+                    return found
+        return None
 
     def search(
         self,
@@ -653,8 +687,8 @@ class MusicIndex:
             self.ready(conn)
             where, params = [], []
             if artist and artist.strip():
-                where.append("(norm(artist) LIKE ? OR norm(albumartist) LIKE ?)")
-                params += [f"%{norm(artist.strip())}%"] * 2
+                where.append("(norm(artist) LIKE ? OR norm(albumartist) LIKE ? OR norm(composer) LIKE ?)")
+                params += [f"%{norm(artist.strip())}%"] * 3
             if album and album.strip():
                 where.append("norm(album) LIKE ?")
                 params.append(f"%{norm(album.strip())}%")
@@ -694,6 +728,7 @@ class MusicIndex:
                 "genres": genres[:12],
                 "albums": [self._album_line(t) for t in albums.values()][:60],
                 "most_played": [self._track(r) for r in sorted(rows, key=lambda r: -r["plays"])[:8] if r["plays"]],
+                "context": self._context(names[0] if len(names) == 1 else None, artist.strip()),  # type: ignore[union-attr]
             })
 
     @staticmethod

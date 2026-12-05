@@ -132,3 +132,11 @@ automation_jobs:
   job_type: music_obsidian
   enabled: true
   schedule: 30 9,15,21 * * *  # writes the music notes on music.obsidian_day (29); a missed day catches up on the next check
+
+- job_name: music_profiles
+  job_type: music_profiles
+  enabled: true
+  schedule: 10 3 * * *        # composer/artist context from Wikidata (resumable; first fills take a few nights)
+  settings:
+    budget: 400
+    seconds: 1500
